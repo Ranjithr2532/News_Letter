@@ -138,6 +138,7 @@ class EntryPhoto(Base):
     entry_id = Column(Integer, ForeignKey("newsletter_entries.id", ondelete="CASCADE"), nullable=False)
     file_path = Column(String(500), nullable=False)
     original_filename = Column(String(255))
+    caption = Column(String(500), nullable=True)
     uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     display_order = Column(Integer, default=0)
     uploaded_at = Column(DateTime(timezone=True), server_default=func.now())

@@ -23,7 +23,6 @@ import {
   IconUsersGroup,
   IconLoader2,
   IconCalendar,
-  IconLayersSubtract,
   IconEye,
   IconUser,
   IconFilter,
@@ -31,6 +30,8 @@ import {
   IconAlertTriangle,
   IconBuilding,
   IconSearch,
+  IconInfoCircle,
+  IconRotateClockwise,
 } from '@tabler/icons-react';
 
 const Categories = () => {
@@ -82,6 +83,7 @@ const Categories = () => {
   const [newTitle, setNewTitle] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [newFiles, setNewFiles] = useState([]);
+  const [newPhotoCaptions, setNewPhotoCaptions] = useState({});
   const [submittingNew, setSubmittingNew] = useState(false);
   const [addError, setAddError] = useState('');
   const fileInputRef = useRef(null);
@@ -98,6 +100,12 @@ const Categories = () => {
   const [creatingOther, setCreatingOther] = useState(false);
   const [otherError, setOtherError] = useState('');
 
+  // Finalize Submissions modal state
+  const [showFinalizeModal, setShowFinalizeModal] = useState(false);
+  const [submittingFinalize, setSubmittingFinalize] = useState(false);
+  const [showReopenModal, setShowReopenModal] = useState(false);
+  const [submittingReopen, setSubmittingReopen] = useState(false);
+
   // Preview Newsletter Modal & Filter state
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [previewCategory, setPreviewCategory] = useState(null);
@@ -105,6 +113,7 @@ const Categories = () => {
   const [loadingContributors, setLoadingContributors] = useState(false);
   const [selectedContributorId, setSelectedContributorId] = useState(null);
   const [selectedCenterFilter, setSelectedCenterFilter] = useState('all');
+  const [selectedDeptFilter, setSelectedDeptFilter] = useState('all');
   const [previewEntries, setPreviewEntries] = useState([]);
   const [loadingPreviewData, setLoadingPreviewData] = useState(false);
   const [downloadingPreviewDocx, setDownloadingPreviewDocx] = useState(false);
@@ -119,6 +128,23 @@ const Categories = () => {
         'Main'
       ).trim();
       counts[cName] = (counts[cName] || 0) + 1;
+    });
+    return Object.entries(counts)
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [previewEntries, contributors]);
+
+  // Group preview entries by Department for CH view
+  const previewDepartments = useMemo(() => {
+    const counts = {};
+    previewEntries.forEach((e) => {
+      const dName = (
+        e.group_name ||
+        e.department ||
+        contributors.find((c) => c.id === e.created_by)?.group ||
+        'General'
+      ).trim();
+      counts[dName] = (counts[dName] || 0) + 1;
     });
     return Object.entries(counts)
       .map(([name, count]) => ({ name, count }))
@@ -412,7 +438,18 @@ const Categories = () => {
     setNewTitle('');
     setNewDescription('');
     setNewFiles([]);
+    setNewPhotoCaptions({});
     setAddError('');
+  };
+
+  // Handle updating photo caption
+  const handleUpdatePhotoCaption = async (photoId, catId, newCaption) => {
+    try {
+      await api.patch(`/photos/${photoId}`, { caption: newCaption.trim() });
+      fetchCategoryEntries(catId);
+    } catch (err) {
+      console.error('Failed to update photo caption:', err);
+    }
   };
 
   // Handle adding new entry inside expanded accordion
@@ -439,6 +476,7 @@ const Categories = () => {
 
       // Upload initial photos if selected via batch endpoint
       if (newFiles && newFiles.length > 0 && res.data && res.data.id) {
+        const captionsList = newFiles.map((_, idx) => newPhotoCaptions[idx]?.trim() || '');
         try {
           const formData = new FormData();
           formData.append('entry_id', res.data.id);
@@ -446,6 +484,7 @@ const Categories = () => {
           newFiles.forEach((file) => {
             formData.append('files', file);
           });
+          formData.append('captions', JSON.stringify(captionsList));
           await api.post('/photos/batch', formData, {
             headers: { 'Content-Type': 'multipart/form-data' },
           });
@@ -456,6 +495,7 @@ const Categories = () => {
             formData.append('entry_id', res.data.id);
             formData.append('uploaded_by', user.id);
             formData.append('display_order', i);
+            formData.append('caption', captionsList[i] || '');
             formData.append('file', newFiles[i]);
             try {
               await api.post('/photos/', formData, {
@@ -613,11 +653,19 @@ const Categories = () => {
         (max, c) => (c.stage_number > max ? c.stage_number : max),
         0
       );
-      await api.post('/categories/', {
-        name: otherTitle.trim(),
-        stage_number: maxStage + 1,
-        period_id: Number(activePrimaryPeriodId || period?.id || periodId),
-      });
+      const targetPeriodIds = (isChUser && activeAllPeriodIds)
+        ? activeAllPeriodIds.split(',').map((id) => Number(id.trim())).filter(Boolean)
+        : [Number(activePrimaryPeriodId || period?.id || periodId)];
+
+      await Promise.all(
+        targetPeriodIds.map((pId) =>
+          api.post('/categories/', {
+            name: otherTitle.trim(),
+            stage_number: maxStage + 1,
+            period_id: pId,
+          })
+        )
+      );
       setOtherTitle('');
       setShowOtherModal(false);
       fetchCategories();
@@ -643,7 +691,14 @@ const Categories = () => {
       cancelText: 'No, Cancel',
       onConfirm: async () => {
         try {
-          await api.delete(`/categories/${catId}`);
+          if (isChUser && catName) {
+            const matchingCats = categories.filter(
+              (c) => c.period_id && c.name.trim().toLowerCase() === catName.trim().toLowerCase()
+            );
+            await Promise.all(matchingCats.map((c) => api.delete(`/categories/${c.id}`)));
+          } else {
+            await api.delete(`/categories/${catId}`);
+          }
           if (expandedCategoryId === catId) {
             setExpandedCategoryId(null);
             setCategoryEntries([]);
@@ -708,6 +763,38 @@ const Categories = () => {
     }
   };
 
+  const handleConfirmFinalize = async () => {
+    const targetId = activePrimaryPeriodId || period?.id || periodId;
+    if (!targetId) return;
+    setSubmittingFinalize(true);
+    try {
+      await api.post(`/periods/${targetId}/finalize`);
+      setPeriod((prev) => (prev ? { ...prev, edit: false } : prev));
+      setShowFinalizeModal(false);
+    } catch (err) {
+      console.error('Failed to finalize period:', err);
+      alert(err.response?.data?.detail || 'Failed to finalize newsletter.');
+    } finally {
+      setSubmittingFinalize(false);
+    }
+  };
+
+  const handleConfirmReopen = async () => {
+    const targetId = activePrimaryPeriodId || period?.id || periodId;
+    if (!targetId) return;
+    setSubmittingReopen(true);
+    try {
+      await api.post(`/periods/${targetId}/reopen`);
+      setPeriod((prev) => (prev ? { ...prev, edit: true } : prev));
+      setShowReopenModal(false);
+    } catch (err) {
+      console.error('Failed to reopen period:', err);
+      alert(err.response?.data?.detail || 'Failed to re-open newsletter submissions.');
+    } finally {
+      setSubmittingReopen(false);
+    }
+  };
+
   const handleDownloadCategoryDocx = async (e, category) => {
     e.stopPropagation();
     setDownloadingCategoryId(category.id);
@@ -767,6 +854,7 @@ const Categories = () => {
     setShowPreviewModal(true);
     setSelectedContributorId(null);
     setSelectedCenterFilter('all');
+    setSelectedDeptFilter('all');
     setLoadingPreviewData(true);
     setLoadingContributors(true);
     try {
@@ -963,76 +1051,69 @@ const Categories = () => {
             <span>{displayPeriodTitle}</span>
           </h2>
           <div className="categories-hero-meta">
-            <span className="group-badge-hero">
-              <IconUsersGroup size={13} />
-              {isEditor
-                ? 'All Departments'
-                : isCombinedMode
-                  ? `All Departments (${period?.center || user?.center || 'Center'})`
-                  : (period?.group_name || user?.group || user?.group_name || 'General')}
-            </span>
             {isEditor ? (
-              <>
-                <span>•</span>
-                <span
-                  style={{
-                    backgroundColor: '#faf5ff',
-                    color: '#7e22ce',
-                    border: '1px solid #e9d5ff',
-                    padding: '2px 8px',
-                    borderRadius: '8px',
-                    fontSize: '0.78rem',
-                    fontWeight: '700',
-                  }}
-                >
-                  All Centres
-                </span>
-              </>
-            ) : isChUser && (
-              <>
-                <span>•</span>
-                <span
-                  style={{
-                    backgroundColor: '#fffbeb',
-                    color: '#b45309',
-                    border: '1px solid #fde68a',
-                    padding: '2px 8px',
-                    borderRadius: '8px',
-                    fontSize: '0.78rem',
-                    fontWeight: '700',
-                  }}
-                >
-                  {period?.center || user?.center || 'Center'}
-                </span>
-              </>
-            )}
-            <span>•</span>
-            {period?.edit === false ? (
-              <span className="status-badge-finalized">
-                <IconLock size={12} />
-                <span>Finalized</span>
-              </span>
-            ) : isEditor ? (
-              <span className="status-badge-open" style={{ backgroundColor: '#faf5ff', color: '#7e22ce', border: '1px solid #e9d5ff' }}>
-                <IconEye size={12} />
-                <span>Editor Review</span>
+              <span
+                style={{
+                  backgroundColor: '#eff6ff',
+                  color: '#1d4ed8',
+                  border: '1px solid #bfdbfe',
+                  padding: '3px 10px',
+                  borderRadius: '8px',
+                  fontSize: '0.82rem',
+                  fontWeight: '700',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <IconBuilding size={14} />
+                <span>All Centres</span>
               </span>
             ) : isChUser ? (
-              <span className="status-badge-open" style={{ backgroundColor: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>
-                <IconCheck size={12} strokeWidth={2.5} />
-                <span>Open (CH)</span>
+              <span
+                style={{
+                  backgroundColor: '#eff6ff',
+                  color: '#1d4ed8',
+                  border: '1px solid #bfdbfe',
+                  padding: '3px 10px',
+                  borderRadius: '8px',
+                  fontSize: '0.82rem',
+                  fontWeight: '700',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <IconBuilding size={14} />
+                <span>{period?.center || user?.center || 'Center'}</span>
               </span>
             ) : (
-              <span className="status-badge-open">
-                <IconCheck size={12} strokeWidth={2.5} />
-                <span>Open for Editing</span>
-              </span>
+              <>
+                <span className="group-badge-hero">
+                  <IconUsersGroup size={13} />
+                  {isCombinedMode
+                    ? `All Departments (${period?.center || user?.center || 'Center'})`
+                    : (period?.group_name || user?.group || user?.group_name || 'General')}
+                </span>
+                <span>•</span>
+                {period?.edit === false ? (
+                  <span className="status-badge-finalized">
+                    <IconLock size={12} />
+                    <span>Finalized</span>
+                  </span>
+                ) : (
+                  <span className="status-badge-open">
+                    <IconCheck size={12} strokeWidth={2.5} />
+                    <span>Open for Editing</span>
+                  </span>
+                )}
+              </>
             )}
           </div>
         </div>
 
-        {/* Top Actions: Preview & Download */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        {/* Top Actions: Preview, Finalize & Download */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
 
           {/* Preview Newsletter Button */}
           <button
@@ -1041,53 +1122,126 @@ const Categories = () => {
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '8px',
-              padding: '10px 18px',
-              fontSize: '0.9rem',
+              gap: '6px',
+              padding: '7px 13px',
+              fontSize: '0.84rem',
               fontWeight: '600',
-              borderRadius: '10px',
+              borderRadius: '8px',
               backgroundColor: '#2563eb',
               color: '#ffffff',
               border: 'none',
               cursor: 'pointer',
-              boxShadow: '0 2px 8px rgba(37, 99, 235, 0.25)',
+              boxShadow: '0 1px 4px rgba(37, 99, 235, 0.2)',
               transition: 'all 0.16s ease',
             }}
             title="Preview formatted newsletter layout and filter by contributor"
           >
-            <IconEye size={18} />
+            <IconEye size={16} />
             <span>Preview Newsletter</span>
           </button>
 
+          {/* Finalize Submissions Button (Strictly for Group Head) */}
+          {isGhUser && period?.edit !== false && (
+            <button
+              type="button"
+              onClick={() => setShowFinalizeModal(true)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '7px 13px',
+                fontSize: '0.84rem',
+                fontWeight: '600',
+                borderRadius: '8px',
+                backgroundColor: '#059669',
+                color: '#ffffff',
+                border: 'none',
+                cursor: 'pointer',
+                boxShadow: '0 1px 4px rgba(5, 150, 105, 0.25)',
+                transition: 'all 0.16s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = '#047857';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = '#059669';
+              }}
+              title="Finalize newsletter submissions for this period"
+            >
+              <IconCheck size={16} strokeWidth={2.5} />
+              <span>Finalize Submissions</span>
+            </button>
+          )}
+
+          {/* Re-open Submissions Button (For Group Head or Editor when finalized) */}
+          {(isGhUser || isEditor) && period?.edit === false && (
+            <button
+              type="button"
+              onClick={() => setShowReopenModal(true)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '7px 13px',
+                fontSize: '0.84rem',
+                fontWeight: '600',
+                borderRadius: '8px',
+                backgroundColor: '#d97706',
+                color: '#ffffff',
+                border: 'none',
+                cursor: 'pointer',
+                boxShadow: '0 1px 4px rgba(217, 119, 6, 0.25)',
+                transition: 'all 0.16s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = '#b45309';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = '#d97706';
+              }}
+              title="Re-open newsletter submissions to allow further editing"
+            >
+              <IconRotateClockwise size={16} />
+              <span>Re-open Submissions</span>
+            </button>
+          )}
+
           {/* Download Full Newsletter */}
           <button
+            type="button"
             onClick={handleDownload}
-            className="btn-action-green"
             disabled={downloading}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '8px',
-              padding: '10px 20px',
-              fontSize: '0.9rem',
+              gap: '6px',
+              padding: '7px 13px',
+              fontSize: '0.84rem',
               fontWeight: '600',
-              borderRadius: '10px',
-              backgroundColor: '#059669',
+              borderRadius: '8px',
+              backgroundColor: '#334155',
               color: '#ffffff',
               border: 'none',
               cursor: downloading ? 'not-allowed' : 'pointer',
-              boxShadow: '0 2px 8px rgba(5, 150, 105, 0.25)',
+              boxShadow: '0 1px 4px rgba(51, 65, 85, 0.25)',
               transition: 'all 0.16s ease',
             }}
+            onMouseEnter={(e) => {
+              if (!downloading) e.currentTarget.style.backgroundColor = '#1e293b';
+            }}
+            onMouseLeave={(e) => {
+              if (!downloading) e.currentTarget.style.backgroundColor = '#334155';
+            }}
+            title="Download complete newsletter document in .docx format"
           >
             {downloading ? (
               <>
-                <IconLoader2 size={18} className="animate-spin" />
+                <IconLoader2 size={16} className="animate-spin" />
                 <span>Generating Document...</span>
               </>
             ) : (
               <>
-                <IconDownload size={18} />
+                <IconDownload size={16} />
                 <span>Download (.docx)</span>
               </>
             )}
@@ -1133,41 +1287,9 @@ const Categories = () => {
 
       {/* 4. Finalized Notice Banner (if applicable for GH/Contributors) */}
       {period?.edit === false && !isChUser && !isEditor && (
-        <div
-          style={{
-            backgroundColor: '#f0fdf4',
-            border: '1px solid #bbf7d0',
-            borderRadius: '12px',
-            padding: '14px 18px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '14px',
-            boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
-          }}
-        >
-          <div
-            style={{
-              width: '36px',
-              height: '36px',
-              borderRadius: '10px',
-              backgroundColor: '#dcfce7',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#16a34a',
-              flexShrink: 0,
-            }}
-          >
-            <IconLock size={20} />
-          </div>
-          <div>
-            <div style={{ fontSize: '0.92rem', fontWeight: '700', color: '#166534' }}>
-              Finalized Newsletter (Read-Only Mode)
-            </div>
-            <div style={{ fontSize: '0.82rem', color: '#15803d', marginTop: '2px' }}>
-              This newsletter period has been approved and finalized by the Group Head. All entries, descriptions, and photos are locked.
-            </div>
-          </div>
+        <div className="finalized-notice-banner">
+          <IconInfoCircle size={17} className="finalized-notice-icon" />
+          <span>Submissions are closed. Entries cannot be changed.</span>
         </div>
       )}
 
@@ -1184,8 +1306,8 @@ const Categories = () => {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <IconLayersSubtract size={20} style={{ color: '#2563eb' }} />
-          <h3 style={{ margin: 0, fontSize: '1.15rem', color: '#0f172a', fontWeight: '800' }}>
+          <IconFolder size={20} style={{ color: '#2563eb' }} />
+          <h3 className="categories-section-heading" style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800' }}>
             Categories
           </h3>
         </div>
@@ -1193,48 +1315,15 @@ const Categories = () => {
         {/* Right side: Tab Switch + Centre / Department Filter */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           {/* Segmented Tab Switch: All Categories vs With Entries (placed right before Centre/Dept dropdown) */}
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              backgroundColor: '#f1f5f9',
-              borderRadius: '8px',
-              padding: '3px',
-              border: '1px solid #cbd5e1',
-              gap: '2px',
-            }}
-          >
+          <div className="category-tab-switcher">
             <button
               type="button"
               onClick={() => setCategoryTab('all')}
-              style={{
-                padding: '4px 12px',
-                borderRadius: '6px',
-                fontSize: '0.8rem',
-                fontWeight: '700',
-                border: 'none',
-                backgroundColor: categoryTab === 'all' ? '#ffffff' : 'transparent',
-                color: categoryTab === 'all' ? '#0f172a' : '#64748b',
-                boxShadow: categoryTab === 'all' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                transition: 'all 0.15s ease',
-              }}
+              className={`category-tab-btn ${categoryTab === 'all' ? 'active' : ''}`}
               title="View all categories"
             >
               <span>All Categories</span>
-              <span
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '1px 6px',
-                  borderRadius: '10px',
-                  backgroundColor: categoryTab === 'all' ? '#eff6ff' : '#e2e8f0',
-                  color: categoryTab === 'all' ? '#1d4ed8' : '#64748b',
-                  fontWeight: '700',
-                }}
-              >
+              <span className="category-tab-badge">
                 {displayedCategories.length}
               </span>
             </button>
@@ -1242,34 +1331,11 @@ const Categories = () => {
             <button
               type="button"
               onClick={() => setCategoryTab('with_entries')}
-              style={{
-                padding: '4px 12px',
-                borderRadius: '6px',
-                fontSize: '0.8rem',
-                fontWeight: '700',
-                border: 'none',
-                backgroundColor: categoryTab === 'with_entries' ? '#2563eb' : 'transparent',
-                color: categoryTab === 'with_entries' ? '#ffffff' : '#64748b',
-                boxShadow: categoryTab === 'with_entries' ? '0 1px 4px rgba(37,99,235,0.3)' : 'none',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                transition: 'all 0.15s ease',
-              }}
+              className={`category-tab-btn ${categoryTab === 'with_entries' ? 'active-entries' : ''}`}
               title="View only categories with recorded entries"
             >
               <span>With Entries</span>
-              <span
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '1px 6px',
-                  borderRadius: '10px',
-                  backgroundColor: categoryTab === 'with_entries' ? 'rgba(255,255,255,0.25)' : '#e2e8f0',
-                  color: categoryTab === 'with_entries' ? '#ffffff' : '#64748b',
-                  fontWeight: '700',
-                }}
-              >
+              <span className="category-tab-badge">
                 {categoriesWithEntries.length}
               </span>
             </button>
@@ -1433,16 +1499,24 @@ const Categories = () => {
                 gap: '8px',
               }}
             >
-              <IconLayersSubtract size={32} style={{ color: '#94a3b8' }} />
+              <IconFolder size={32} style={{ color: '#94a3b8' }} />
               <h4 style={{ margin: 0, color: '#1e293b', fontSize: '1rem', fontWeight: '700' }}>
-                {categoryTab === 'with_entries' ? 'No categories have entries yet' : 'No matching categories found'}
+                {isChUser
+                  ? 'No Department Submissions Yet'
+                  : categoryTab === 'with_entries'
+                    ? 'No categories have entries yet'
+                    : 'No matching categories found'}
               </h4>
               <p style={{ margin: 0, color: '#64748b', fontSize: '0.84rem' }}>
-                {categoryTab === 'with_entries'
-                  ? 'Switch to "All Categories" to view or record entries in this period.'
-                  : 'Try resetting your search query or department filter.'}
+                {isChUser
+                  ? (mainPageDeptFilter && mainPageDeptFilter !== 'all'
+                      ? `No entries submitted by ${mainPageDeptFilter} for this period yet.`
+                      : `Departments under ${period?.center || user?.center || 'your Centre'} have not submitted any entries for this period yet.`)
+                  : categoryTab === 'with_entries'
+                    ? 'Switch to "All Categories" to view or record entries in this period.'
+                    : 'Try resetting your search query or department filter.'}
               </p>
-              {categoryTab === 'with_entries' && (
+              {!isChUser && categoryTab === 'with_entries' && (
                 <button
                   type="button"
                   onClick={() => setCategoryTab('all')}
@@ -1530,40 +1604,6 @@ const Categories = () => {
                         </button>
                       )}
 
-                      {/* Category Preview Button */}
-                      <button
-                        type="button"
-                        className="action-icon-btn preview"
-                        style={{ color: '#2563eb', borderColor: '#bfdbfe', backgroundColor: '#eff6ff' }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenPreview(category);
-                        }}
-                        title={`Preview ${category.name} document layout`}
-                        aria-label={`Preview ${category.name} entries`}
-                      >
-                        <IconEye size={15} />
-                      </button>
-
-                      {/* Category Download DOCX */}
-                      <button
-                        type="button"
-                        className="action-icon-btn download"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDownloadCategoryDocx(e, category);
-                        }}
-                        title={`Download ${category.name} entries (.docx)`}
-                        disabled={downloadingCategoryId === category.id}
-                        aria-label="Download category document"
-                      >
-                        {downloadingCategoryId === category.id ? (
-                          <IconLoader2 size={15} className="animate-spin text-blue-600" />
-                        ) : (
-                          <IconDownload size={15} />
-                        )}
-                      </button>
-
                       {/* Expand/Collapse Chevron Indicator */}
                       <div
                         style={{
@@ -1616,29 +1656,19 @@ const Categories = () => {
                       ) : entriesError ? (
                         <div className="error-message">{entriesError}</div>
                       ) : categoryEntries.length === 0 ? (
-                        <div
-                          style={{
-                            backgroundColor: '#f8fafc',
-                            border: '1px dashed #cbd5e1',
-                            borderRadius: '10px',
-                            padding: '24px 20px',
-                            textAlign: 'center',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'center',
-                            gap: '6px',
-                          }}
-                        >
-                          <IconFileText size={28} style={{ color: '#94a3b8' }} />
-                          <h5 style={{ margin: 0, color: '#0f172a', fontSize: '0.92rem' }}>
-                            No entries yet in {category.name}
-                          </h5>
-                          <p style={{ margin: 0, color: '#64748b', fontSize: '0.82rem' }}>
-                            {!isViewOnly
-                              ? 'Use the form below to record your first entry and attach photos.'
-                              : 'No entries were recorded for this category.'}
-                          </p>
-                        </div>
+                        isViewOnly ? (
+                          <div
+                            style={{
+                              padding: '16px',
+                              textAlign: 'center',
+                              color: '#64748b',
+                              fontSize: '0.88rem',
+                              fontStyle: 'italic',
+                            }}
+                          >
+                            No entries recorded for this category.
+                          </div>
+                        ) : null
                       ) : (() => {
                         const activeCatEntries = categoryEntries.filter((e) => {
                           if (mainPageCenterFilter && mainPageCenterFilter !== 'all') {
@@ -1742,14 +1772,14 @@ const Categories = () => {
                                     <div>
                                       <label
                                         style={{
-                                          fontSize: '0.78rem',
+                                          fontSize: '0.84rem',
                                           fontWeight: '700',
-                                          color: '#475569',
+                                          color: '#1f2937',
                                           marginBottom: '4px',
                                           display: 'block',
                                         }}
                                       >
-                                        Title *
+                                        Title <span style={{ color: '#dc2626' }}>*</span>
                                       </label>
                                       <input
                                         type="text"
@@ -1758,13 +1788,24 @@ const Categories = () => {
                                         placeholder="Entry Title..."
                                         style={{
                                           width: '100%',
-                                          padding: '10px 12px',
-                                          borderRadius: '8px',
-                                          border: '1px solid #cbd5e1',
-                                          fontSize: '0.9rem',
+                                          padding: '10px 14px',
+                                          borderRadius: '6px',
+                                          border: '1.5px solid #94a3b8',
+                                          fontSize: '0.92rem',
                                           fontWeight: '600',
                                           color: '#0f172a',
                                           outline: 'none',
+                                          backgroundColor: '#ffffff',
+                                          boxShadow: '0 1px 3px rgba(0, 0, 0, 0.06)',
+                                          transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
+                                        }}
+                                        onFocus={(e) => {
+                                          e.currentTarget.style.borderColor = '#1e40af';
+                                          e.currentTarget.style.boxShadow = '0 0 0 3px rgba(30, 64, 175, 0.15)';
+                                        }}
+                                        onBlur={(e) => {
+                                          e.currentTarget.style.borderColor = '#94a3b8';
+                                          e.currentTarget.style.boxShadow = '0 1px 3px rgba(0, 0, 0, 0.06)';
                                         }}
                                       />
                                     </div>
@@ -1772,9 +1813,9 @@ const Categories = () => {
                                     <div>
                                       <label
                                         style={{
-                                          fontSize: '0.78rem',
+                                          fontSize: '0.84rem',
                                           fontWeight: '700',
-                                          color: '#475569',
+                                          color: '#1f2937',
                                           marginBottom: '4px',
                                           display: 'block',
                                         }}
@@ -1785,62 +1826,112 @@ const Categories = () => {
                                         value={editDescription}
                                         onChange={(e) => setEditDescription(e.target.value)}
                                         placeholder="Entry Description..."
-                                        rows="3"
+                                        rows="6"
                                         style={{
                                           width: '100%',
-                                          padding: '10px 12px',
-                                          borderRadius: '8px',
-                                          border: '1px solid #cbd5e1',
-                                          fontSize: '0.88rem',
+                                          minHeight: '140px',
+                                          padding: '12px 14px',
+                                          borderRadius: '6px',
+                                          border: '1.5px solid #94a3b8',
+                                          fontSize: '0.9rem',
+                                          lineHeight: '1.5',
                                           color: '#0f172a',
                                           outline: 'none',
                                           resize: 'vertical',
+                                          backgroundColor: '#ffffff',
+                                          boxShadow: '0 1px 3px rgba(0, 0, 0, 0.06)',
+                                          transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
+                                        }}
+                                        onFocus={(e) => {
+                                          e.currentTarget.style.borderColor = '#1e40af';
+                                          e.currentTarget.style.boxShadow = '0 0 0 3px rgba(30, 64, 175, 0.15)';
+                                        }}
+                                        onBlur={(e) => {
+                                          e.currentTarget.style.borderColor = '#94a3b8';
+                                          e.currentTarget.style.boxShadow = '0 1px 3px rgba(0, 0, 0, 0.06)';
                                         }}
                                       />
                                     </div>
 
                                     {/* Attached Photos Management */}
                                     <div>
-                                      <label
-                                        style={{
-                                          fontSize: '0.78rem',
-                                          fontWeight: '700',
-                                          color: '#475569',
-                                          marginBottom: '6px',
-                                          display: 'block',
-                                        }}
+                                      <label className="photo-section-label" style={{ fontSize: '0.78rem', fontWeight: '700', marginBottom: '6px', display: 'block' }}
                                       >
                                         Photos
                                       </label>
-                                      <div className="entry-photos-gallery">
+                                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxWidth: '580px', marginTop: '4px' }}>
                                         {entry.photos &&
                                           entry.photos.map((photo) => {
                                             const photoUrl = getPhotoUrl(photo);
                                             return (
                                               <div
-                                                key={photo.id}
-                                                className="entry-photo-card"
-                                                onClick={() => setPreviewPhoto({ url: photoUrl, name: 'Photo Preview', raw: photo })}
-                                                style={{ cursor: 'pointer' }}
-                                                title="Click to preview image"
+                                                key={photo.id} className="photo-item-card" style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '10px 14px', borderRadius: '8px', boxShadow: '0 1px 2px rgba(0,0,0,0.03)' }}
                                               >
-                                                <img
-                                                  src={photoUrl}
-                                                  alt="Entry photo"
-                                                  onError={(e) => handleImgError(e, photo)}
-                                                />
+                                                <div
+                                                  onClick={() => setPreviewPhoto({ url: photoUrl, name: photo.caption || photo.original_filename || 'Photo Preview', caption: photo.caption, raw: photo })}
+                                                  className="photo-preview-thumb" style={{ width: '76px', height: '76px', borderRadius: '8px', overflow: 'hidden', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                                  title="Click to preview full size"
+                                                >
+                                                  <img
+                                                    src={photoUrl}
+                                                    alt={photo.caption || 'Entry photo'}
+                                                    onError={(e) => handleImgError(e, photo)}
+                                                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                                  />
+                                                </div>
+
+                                                <div style={{ flex: 1, minWidth: 0 }}>
+                                                  <div
+                                                    className="photo-item-filename" style={{ fontSize: '0.78rem', fontWeight: '600', marginBottom: '5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={photo.original_filename}
+                                                  >
+                                                    {photo.original_filename || 'Attached Photo'}
+                                                  </div>
+                                                  <input
+                                                    type="text"
+                                                    className="photo-caption-input"
+                                                    defaultValue={photo.caption || ''}
+                                                    placeholder="Enter photo caption / title..."
+                                                    onBlur={(e) => {
+                                                      if (e.target.value !== (photo.caption || '')) {
+                                                        handleUpdatePhotoCaption(photo.id, category.id, e.target.value);
+                                                      }
+                                                    }}
+                                                    style={{
+                                                      width: '100%',
+                                                      maxWidth: '420px',
+                                                      padding: '6px 10px',
+                                                      fontSize: '0.82rem',
+                                                      borderRadius: '6px',
+                                                      outline: 'none',
+                                                    }}
+                                                    title="Click outside to save caption"
+                                                  />
+                                                </div>
+
                                                 {!isViewOnly && (
                                                   <button
                                                     type="button"
-                                                    className="photo-delete-btn"
+                                                    className="photo-remove-btn"
                                                     onClick={(e) => {
                                                       e.stopPropagation();
                                                       handleDeletePhoto(photo.id, category.id, photo.original_filename);
                                                     }}
+                                                    style={{
+                                                      width: '28px',
+                                                      height: '28px',
+                                                      borderRadius: '50%',
+                                                      cursor: 'pointer',
+                                                      display: 'flex',
+                                                      alignItems: 'center',
+                                                      justifyContent: 'center',
+                                                      fontSize: '1.1rem',
+                                                      lineHeight: 1,
+                                                      flexShrink: 0,
+                                                      transition: 'all 0.15s ease',
+                                                    }}
                                                     title="Delete photo"
-                                                    aria-label="Delete photo"
                                                   >
-                                                    <IconX size={11} strokeWidth={2.5} />
+                                                    ×
                                                   </button>
                                                 )}
                                               </div>
@@ -1849,10 +1940,17 @@ const Categories = () => {
 
                                         {/* Upload Additional Photo Button */}
                                         {!isViewOnly && (
-                                          <label className="photo-upload-slot" title="Add photo (JPG, PNG, WebP up to 15 MB)">
-                                            <IconUpload size={16} />
-                                            <span>+ Add Photo</span>
+                                          <div style={{ marginTop: '2px' }}>
+                                            <label
+                                              htmlFor={`file-input-edit-${entry.id}`}
+                                              className="attach-photos-btn" style={{ padding: "7px 14px", borderRadius: "8px", border: "1px dashed #94a3b8", fontSize: "0.82rem", fontWeight: "600", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "6px", boxShadow: "0 1px 2px rgba(0,0,0,0.03)" }}
+                                              title="Add photo (JPG, PNG, WebP up to 15 MB)"
+                                            >
+                                              <IconUpload size={16} style={{ color: '#2563eb' }} />
+                                              <span>+ Add Photo</span>
+                                            </label>
                                             <input
+                                              id={`file-input-edit-${entry.id}`}
                                               type="file"
                                               accept="image/png,image/jpeg,image/jpg,image/webp,image/bmp"
                                               multiple
@@ -1868,7 +1966,7 @@ const Categories = () => {
                                                 }
                                               }}
                                             />
-                                          </label>
+                                          </div>
                                         )}
                                       </div>
                                     </div>
@@ -2007,36 +2105,57 @@ const Categories = () => {
                                     )}
 
                                     {/* Entry Photos Gallery */}
-                                    <div className="entry-photos-gallery">
+                                    <div className="entry-photos-gallery" style={{ alignItems: 'flex-start' }}>
                                       {entry.photos &&
                                         entry.photos.map((photo) => {
                                           const photoUrl = getPhotoUrl(photo);
                                           return (
                                             <div
                                               key={photo.id}
-                                              className="entry-photo-card"
-                                              onClick={() => setPreviewPhoto({ url: photoUrl, name: 'Photo Preview', raw: photo })}
-                                              style={{ cursor: 'pointer' }}
-                                              title="Click to preview image"
+                                              style={{ display: 'flex', flexDirection: 'column', width: '90px', gap: '3px' }}
                                             >
-                                              <img
-                                                src={photoUrl}
-                                                alt="Entry photo"
-                                                onError={(e) => handleImgError(e, photo)}
-                                              />
-                                              {!isViewOnly && (
-                                                <button
-                                                  type="button"
-                                                  className="photo-delete-btn"
-                                                  onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    handleDeletePhoto(photo.id, category.id, photo.original_filename);
+                                              <div
+                                                className="entry-photo-card"
+                                                onClick={() => setPreviewPhoto({ url: photoUrl, name: photo.caption || photo.original_filename || 'Photo Preview', caption: photo.caption, raw: photo })}
+                                                style={{ cursor: 'pointer', width: '100%', height: '80px' }}
+                                                title={photo.caption ? `${photo.caption} (Click to preview)` : 'Click to preview image'}
+                                              >
+                                                <img
+                                                  src={photoUrl}
+                                                  alt={photo.caption || 'Entry photo'}
+                                                  onError={(e) => handleImgError(e, photo)}
+                                                />
+                                                {!isViewOnly && (
+                                                  <button
+                                                    type="button"
+                                                    className="photo-delete-btn"
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      handleDeletePhoto(photo.id, category.id, photo.original_filename);
+                                                    }}
+                                                    title="Delete photo"
+                                                    aria-label="Delete photo"
+                                                  >
+                                                    <IconX size={11} strokeWidth={2.5} />
+                                                  </button>
+                                                )}
+                                              </div>
+                                              {photo.caption && (
+                                                <span
+                                                  style={{
+                                                    fontSize: '0.72rem',
+                                                    color: '#475569',
+                                                    textAlign: 'center',
+                                                    lineHeight: 1.25,
+                                                    overflow: 'hidden',
+                                                    textOverflow: 'ellipsis',
+                                                    whiteSpace: 'nowrap',
+                                                    padding: '0 2px',
                                                   }}
-                                                  title="Delete photo"
-                                                  aria-label="Delete photo"
+                                                  title={photo.caption}
                                                 >
-                                                  <IconX size={11} strokeWidth={2.5} />
-                                                </button>
+                                                  {photo.caption}
+                                                </span>
                                               )}
                                             </div>
                                           );
@@ -2122,41 +2241,74 @@ const Categories = () => {
 
                           <form
                             onSubmit={(e) => handleAddEntrySubmit(e, category.id)}
-                            style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+                            style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
                           >
-                            <input
-                              type="text"
-                              placeholder="Entry Title *"
-                              value={newTitle}
-                              onChange={(e) => setNewTitle(e.target.value)}
-                              required
-                              style={{
-                                padding: '10px 14px',
-                                borderRadius: '8px',
-                                border: '1px solid #cbd5e1',
-                                fontSize: '0.88rem',
-                                outline: 'none',
-                                backgroundColor: '#ffffff',
-                                color: '#0f172a',
-                              }}
-                            />
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                              <label style={{ fontSize: '13px', fontWeight: '700', color: '#1f2937' }}>
+                                Entry Title <span style={{ color: '#dc2626' }}>*</span>
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="Enter title (e.g. Development of High Speed Milling Spindle)"
+                                value={newTitle}
+                                onChange={(e) => setNewTitle(e.target.value)}
+                                required
+                                style={{
+                                  padding: '10px 14px',
+                                  borderRadius: '6px',
+                                  border: '1.5px solid #94a3b8',
+                                  fontSize: '14px',
+                                  outline: 'none',
+                                  backgroundColor: '#ffffff',
+                                  color: '#0f172a',
+                                  boxShadow: '0 1px 3px rgba(0, 0, 0, 0.06)',
+                                  transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
+                                }}
+                                onFocus={(e) => {
+                                  e.currentTarget.style.borderColor = '#1e40af';
+                                  e.currentTarget.style.boxShadow = '0 0 0 3px rgba(30, 64, 175, 0.15)';
+                                }}
+                                onBlur={(e) => {
+                                  e.currentTarget.style.borderColor = '#94a3b8';
+                                  e.currentTarget.style.boxShadow = '0 1px 3px rgba(0, 0, 0, 0.06)';
+                                }}
+                              />
+                            </div>
 
-                            <textarea
-                              placeholder="Entry Description (optional)..."
-                              value={newDescription}
-                              onChange={(e) => setNewDescription(e.target.value)}
-                              rows="3"
-                              style={{
-                                padding: '10px 14px',
-                                borderRadius: '8px',
-                                border: '1px solid #cbd5e1',
-                                fontSize: '0.88rem',
-                                outline: 'none',
-                                backgroundColor: '#ffffff',
-                                color: '#0f172a',
-                                resize: 'vertical',
-                              }}
-                            />
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                              <label style={{ fontSize: '13px', fontWeight: '700', color: '#1f2937' }}>
+                                Description (optional)
+                              </label>
+                              <textarea
+                                placeholder="Enter detailed description, project scope, or key accomplishments..."
+                                value={newDescription}
+                                onChange={(e) => setNewDescription(e.target.value)}
+                                rows="6"
+                                style={{
+                                  width: '100%',
+                                  minHeight: '140px',
+                                  padding: '12px 14px',
+                                  borderRadius: '6px',
+                                  border: '1.5px solid #94a3b8',
+                                  fontSize: '14px',
+                                  lineHeight: '1.5',
+                                  outline: 'none',
+                                  backgroundColor: '#ffffff',
+                                  color: '#0f172a',
+                                  resize: 'vertical',
+                                  boxShadow: '0 1px 3px rgba(0, 0, 0, 0.06)',
+                                  transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
+                                }}
+                                onFocus={(e) => {
+                                  e.currentTarget.style.borderColor = '#1e40af';
+                                  e.currentTarget.style.boxShadow = '0 0 0 3px rgba(30, 64, 175, 0.15)';
+                                }}
+                                onBlur={(e) => {
+                                  e.currentTarget.style.borderColor = '#94a3b8';
+                                  e.currentTarget.style.boxShadow = '0 1px 3px rgba(0, 0, 0, 0.06)';
+                                }}
+                              />
+                            </div>
 
                             {/* Optional Photo Attachment */}
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -2181,20 +2333,7 @@ const Categories = () => {
                                 />
                                 <label
                                   htmlFor={`file-input-new-${category.id}`}
-                                  style={{
-                                    padding: '7px 14px',
-                                    borderRadius: '8px',
-                                    border: '1px solid #cbd5e1',
-                                    backgroundColor: '#ffffff',
-                                    color: '#475569',
-                                    fontSize: '0.82rem',
-                                    fontWeight: '600',
-                                    cursor: 'pointer',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '6px',
-                                    boxShadow: '0 1px 2px rgba(0,0,0,0.04)',
-                                  }}
+                                  className="attach-photos-btn" style={{ padding: "7px 14px", borderRadius: "8px", fontSize: "0.82rem", fontWeight: "600", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "6px", boxShadow: "0 1px 2px rgba(0,0,0,0.04)" }}
                                 >
                                   <IconCamera size={16} style={{ color: '#2563eb' }} />
                                   <span>
@@ -2205,70 +2344,107 @@ const Categories = () => {
                                 </label>
                               </div>
 
-                              {/* Attached Files List Pills */}
+                              {/* Attached Files List with Caption Fields */}
                               {newFiles.length > 0 && (
-                                <div
-                                  style={{
-                                    display: 'flex',
-                                    flexWrap: 'wrap',
-                                    alignItems: 'center',
-                                    gap: '6px',
-                                  }}
-                                >
-                                  {newFiles.map((file, idx) => (
-                                    <span
-                                      key={idx}
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' }}>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', maxWidth: '580px' }}>
+                                    <span className="photo-section-label" style={{ fontSize: "0.8rem", fontWeight: "600" }}>Attached Photos & Captions ({newFiles.length})
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setNewFiles([]);
+                                        setNewPhotoCaptions({});
+                                      }}
                                       style={{
-                                        fontSize: '0.75rem',
-                                        backgroundColor: '#ffffff',
-                                        color: '#334155',
-                                        padding: '3px 8px',
-                                        borderRadius: '6px',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '6px',
-                                        border: '1px solid #cbd5e1',
-                                        boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
+                                        background: 'none',
+                                        border: 'none',
+                                        color: '#dc2626',
+                                        cursor: 'pointer',
+                                        fontSize: '0.78rem',
+                                        fontWeight: '600',
+                                        padding: 0,
                                       }}
                                     >
-                                      📷 {file.name}
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setNewFiles((prev) =>
-                                            prev.filter((_, i) => i !== idx)
-                                          )
-                                        }
-                                        style={{
-                                          background: 'none',
-                                          border: 'none',
-                                          color: '#dc2626',
-                                          cursor: 'pointer',
-                                          fontWeight: 'bold',
-                                          fontSize: '0.85rem',
-                                          lineHeight: 1,
-                                          padding: 0,
-                                        }}
+                                      Clear all
+                                    </button>
+                                  </div>
+
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                    {newFiles.map((file, idx) => (
+                                      <div
+                                        key={idx} className="photo-item-card" style={{ display: "flex", alignItems: "center", gap: "12px", padding: "10px 14px", borderRadius: "8px", maxWidth: "580px", boxShadow: "0 1px 2px rgba(0,0,0,0.03)" }}
                                       >
-                                        ×
-                                      </button>
-                                    </span>
-                                  ))}
-                                  <button
-                                    type="button"
-                                    onClick={() => setNewFiles([])}
-                                    style={{
-                                      background: 'none',
-                                      border: 'none',
-                                      color: '#dc2626',
-                                      cursor: 'pointer',
-                                      fontSize: '0.78rem',
-                                      fontWeight: '600',
-                                      marginLeft: '4px',
-                                    }}
-                                  >
-                                    Clear all
-                                  </button>
+                                        <div
+                                          onClick={() => setPreviewPhoto({ url: URL.createObjectURL(file), name: file.name, caption: newPhotoCaptions[idx] })}
+                                          className="photo-preview-thumb" style={{ width: '76px', height: '76px', borderRadius: '8px', overflow: 'hidden', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                          title="Click to preview full size"
+                                        >
+                                          <img
+                                            src={URL.createObjectURL(file)}
+                                            alt={file.name}
+                                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                            onLoad={(e) => URL.revokeObjectURL(e.target.src)}
+                                          />
+                                        </div>
+
+                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                          <div
+                                            className="photo-item-filename" style={{ fontSize: "0.78rem", fontWeight: "600", marginBottom: "5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={file.name}
+                                          >
+                                            {file.name}
+                                          </div>
+                                          <input
+                                            type="text"
+                                            className="photo-caption-input"
+                                            value={newPhotoCaptions[idx] || ''}
+                                            onChange={(e) => {
+                                              const val = e.target.value;
+                                              setNewPhotoCaptions((prev) => ({ ...prev, [idx]: val }));
+                                            }}
+                                            placeholder="Enter photo caption / title..."
+                                            style={{
+                                              width: '100%',
+                                              maxWidth: '420px',
+                                              padding: '6px 10px',
+                                              fontSize: '0.82rem',
+                                              borderRadius: '6px',
+                                              outline: 'none',
+                                            }}
+                                          />
+                                        </div>
+
+                                        <button
+                                          type="button"
+                                          className="photo-remove-btn"
+                                          onClick={() => {
+                                            setNewFiles((prev) => prev.filter((_, i) => i !== idx));
+                                            setNewPhotoCaptions((prev) => {
+                                              const updated = { ...prev };
+                                              delete updated[idx];
+                                              return updated;
+                                            });
+                                          }}
+                                          style={{
+                                            width: '28px',
+                                            height: '28px',
+                                            borderRadius: '50%',
+                                            cursor: 'pointer',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            fontSize: '1.1rem',
+                                            lineHeight: 1,
+                                            flexShrink: 0,
+                                            transition: 'all 0.15s ease',
+                                          }}
+                                          title="Remove photo"
+                                        >
+                                          ×
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
                                 </div>
                               )}
                             </div>
@@ -2577,14 +2753,16 @@ const Categories = () => {
                   }}
                 >
                   <IconFilter size={14} style={{ color: '#2563eb' }} />
-                  <span>{isEditor ? 'Filter by Centre:' : (canViewAll ? 'Filter by Contributor:' : 'My Entries:')}</span>
+                  <span>{isEditor ? 'Filter by Centre:' : (isChUser ? 'Filter by Department:' : (canViewAll ? 'Filter by Contributor:' : 'My Entries:'))}</span>
                 </span>
                 <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
                   {isEditor
                     ? `${previewCenters.length} centre${previewCenters.length === 1 ? '' : 's'} contributed ${previewCategory ? `in ${previewCategory.name}` : 'to this edition'}`
-                    : canViewAll
-                      ? `${contributors.length} member${contributors.length === 1 ? '' : 's'} contributed ${previewCategory ? `in ${previewCategory.name}` : 'to this edition'}`
-                      : `Showing entries for ${user.name || user.email}`}
+                    : isChUser
+                      ? `${previewDepartments.length} department${previewDepartments.length === 1 ? '' : 's'} contributed ${previewCategory ? `in ${previewCategory.name}` : 'to this edition'}`
+                      : canViewAll
+                        ? `${contributors.length} member${contributors.length === 1 ? '' : 's'} contributed ${previewCategory ? `in ${previewCategory.name}` : 'to this edition'}`
+                        : `Showing entries for ${user.name || user.email}`}
                 </span>
               </div>
 
@@ -2686,6 +2864,110 @@ const Categories = () => {
                             }}
                           >
                             {c.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )
+              ) : isChUser ? (
+                /* CH Department-Based Filter Pills */
+                loadingPreviewData ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 0', color: '#64748b', fontSize: '0.84rem' }}>
+                    <IconLoader2 size={16} className="animate-spin text-blue-600" />
+                    <span>Loading departments...</span>
+                  </div>
+                ) : previewDepartments.length === 0 ? (
+                  <div style={{ fontSize: '0.84rem', color: '#64748b', padding: '4px 0' }}>
+                    No departments have contributed entries yet {previewCategory ? `in ${previewCategory.name}` : 'for this newsletter edition'}.
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      flexWrap: 'wrap',
+                      maxHeight: '80px',
+                      overflowY: 'auto',
+                      padding: '2px 0',
+                    }}
+                  >
+                    {/* "All Departments" Pill */}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDeptFilter('all')}
+                      style={{
+                        padding: '6px 14px',
+                        borderRadius: '20px',
+                        fontSize: '0.82rem',
+                        fontWeight: '600',
+                        border: selectedDeptFilter === 'all' || !selectedDeptFilter ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                        backgroundColor: selectedDeptFilter === 'all' || !selectedDeptFilter ? '#eff6ff' : '#ffffff',
+                        color: selectedDeptFilter === 'all' || !selectedDeptFilter ? '#1d4ed8' : '#334155',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        transition: 'all 0.15s ease',
+                        boxShadow: selectedDeptFilter === 'all' || !selectedDeptFilter ? '0 1px 4px rgba(37,99,235,0.2)' : 'none',
+                      }}
+                      title="View all contributions across all departments"
+                    >
+                      <IconUsersGroup size={14} style={{ color: selectedDeptFilter === 'all' || !selectedDeptFilter ? '#2563eb' : '#64748b' }} />
+                      <span>All Departments</span>
+                      <span
+                        style={{
+                          padding: '1px 6px',
+                          borderRadius: '10px',
+                          backgroundColor: selectedDeptFilter === 'all' || !selectedDeptFilter ? '#bfdbfe' : '#f1f5f9',
+                          color: selectedDeptFilter === 'all' || !selectedDeptFilter ? '#1e40af' : '#64748b',
+                          fontSize: '0.72rem',
+                          fontWeight: '700',
+                        }}
+                      >
+                        {previewEntries.length}
+                      </span>
+                    </button>
+
+                    {/* Individual Department Pills */}
+                    {previewDepartments.map((d) => {
+                      const isSelected = selectedDeptFilter.toLowerCase() === d.name.toLowerCase();
+                      return (
+                        <button
+                          key={d.name}
+                          type="button"
+                          onClick={() => setSelectedDeptFilter(d.name)}
+                          style={{
+                            padding: '6px 14px',
+                            borderRadius: '20px',
+                            fontSize: '0.82rem',
+                            fontWeight: '600',
+                            border: isSelected ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                            backgroundColor: isSelected ? '#eff6ff' : '#ffffff',
+                            color: isSelected ? '#1d4ed8' : '#334155',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            transition: 'all 0.15s ease',
+                            boxShadow: isSelected ? '0 1px 4px rgba(37,99,235,0.2)' : 'none',
+                          }}
+                          title={`Department: ${d.name} — ${d.count} total entries`}
+                        >
+                          <IconUsersGroup size={14} style={{ color: isSelected ? '#2563eb' : '#64748b' }} />
+                          <span>{d.name}</span>
+                          <span
+                            style={{
+                              padding: '1px 6px',
+                              borderRadius: '10px',
+                              backgroundColor: isSelected ? '#bfdbfe' : '#f1f5f9',
+                              color: isSelected ? '#1e40af' : '#64748b',
+                              fontSize: '0.72rem',
+                              fontWeight: '700',
+                            }}
+                          >
+                            {d.count}
                           </span>
                         </button>
                       );
@@ -2886,7 +3168,7 @@ const Categories = () => {
                         {previewCategory ? `${previewCategory.name} — Event Details` : displayPeriodTitle}
                       </h2>
                       <div style={{ fontSize: '0.82rem', color: '#475569', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span>Department: <strong>{isEditor ? 'All Departments' : (period?.group_name || user?.group || user?.group_name || 'General')}</strong></span>
+                        <span>Department: <strong>{isEditor ? 'All Departments' : isChUser ? (selectedDeptFilter === 'all' || !selectedDeptFilter ? 'All Departments' : selectedDeptFilter) : (period?.group_name || user?.group || user?.group_name || 'General')}</strong></span>
                         {previewCategory && (
                           <>
                             <span>•</span>
@@ -2910,7 +3192,9 @@ const Categories = () => {
                       >
                         {isEditor
                           ? `Centre: ${selectedCenterFilter === 'all' || !selectedCenterFilter ? 'All Centres' : selectedCenterFilter}`
-                          : `Contributor: ${selectedContributorId === 'all' || !selectedContributorId ? 'All Contributions' : (contributors.find((c) => c.id === Number(selectedContributorId))?.name || user?.name || 'Contributor')}`}
+                          : isChUser
+                            ? `Department: ${selectedDeptFilter === 'all' || !selectedDeptFilter ? 'All Departments' : selectedDeptFilter}`
+                            : `Contributor: ${selectedContributorId === 'all' || !selectedContributorId ? 'All Contributions' : (contributors.find((c) => c.id === Number(selectedContributorId))?.name || user?.name || 'Contributor')}`}
                       </span>
                     </div>
                   </div>
@@ -2926,9 +3210,18 @@ const Categories = () => {
                               .toLowerCase() === selectedCenterFilter.trim().toLowerCase()
                         )
                         : previewEntries)
-                      : ((selectedContributorId && selectedContributorId !== 'all')
-                        ? previewEntries.filter((e) => e.created_by === Number(selectedContributorId))
-                        : previewEntries);
+                      : isChUser
+                        ? (selectedDeptFilter && selectedDeptFilter !== 'all'
+                          ? previewEntries.filter(
+                            (e) =>
+                              (e.group_name || e.department || contributors.find((c) => c.id === e.created_by)?.group || 'General')
+                                .trim()
+                                .toLowerCase() === selectedDeptFilter.trim().toLowerCase()
+                          )
+                          : previewEntries)
+                        : ((selectedContributorId && selectedContributorId !== 'all')
+                          ? previewEntries.filter((e) => e.created_by === Number(selectedContributorId))
+                          : previewEntries);
 
                     if (activeEntries.length === 0) {
                       return (
@@ -2940,13 +3233,17 @@ const Categories = () => {
                               ? (selectedCenterFilter === 'all'
                                 ? `No entries have been submitted ${previewCategory ? `in ${previewCategory.name}` : 'for this newsletter edition'} yet.`
                                 : `No entries found for Centre "${selectedCenterFilter}" ${previewCategory ? `in ${previewCategory.name}` : 'for this edition'}.`)
-                              : canViewAll
-                                ? (contributors.length === 0
-                                  ? previewCategory
-                                    ? `No members have contributed entries in ${previewCategory.name} yet.`
-                                    : 'No members have contributed entries to this newsletter edition yet.'
-                                  : `This contributor has not submitted any entries ${previewCategory ? `in ${previewCategory.name}` : 'for this edition'}.`)
-                                : `You have not submitted any entries ${previewCategory ? `in ${previewCategory.name}` : 'for this edition'} yet.`}
+                              : isChUser
+                                ? (selectedDeptFilter === 'all'
+                                  ? `No department submissions ${previewCategory ? `in ${previewCategory.name}` : 'for this newsletter edition'} yet.`
+                                  : `No entries found for Department "${selectedDeptFilter}" ${previewCategory ? `in ${previewCategory.name}` : 'for this edition'}.`)
+                                : canViewAll
+                                  ? (contributors.length === 0
+                                    ? previewCategory
+                                      ? `No members have contributed entries in ${previewCategory.name} yet.`
+                                      : 'No members have contributed entries to this newsletter edition yet.'
+                                    : `This contributor has not submitted any entries ${previewCategory ? `in ${previewCategory.name}` : 'for this edition'}.`)
+                                  : `You have not submitted any entries ${previewCategory ? `in ${previewCategory.name}` : 'for this edition'} yet.`}
                           </p>
                         </div>
                       );
@@ -3101,12 +3398,12 @@ const Categories = () => {
                                               padding: '8px',
                                               transition: 'transform 0.15s ease, box-shadow 0.15s ease',
                                             }}
-                                            onClick={() => setPreviewPhoto({ url: photoUrl, name: 'Photo Preview', raw: photo })}
+                                            onClick={() => setPreviewPhoto({ url: photoUrl, name: photo.caption || photo.original_filename || 'Photo Preview', caption: photo.caption, raw: photo })}
                                             title="Click to view full size on big screen"
                                           >
                                             <img
                                               src={photoUrl}
-                                              alt="Entry Photo"
+                                              alt={photo.caption || 'Entry Photo'}
                                               onError={(e) => handleImgError(e, photo)}
                                               style={{
                                                 maxWidth: '100%',
@@ -3117,6 +3414,19 @@ const Categories = () => {
                                                 margin: '0 auto',
                                               }}
                                             />
+                                            {photo.caption && (
+                                              <div
+                                                style={{
+                                                  fontSize: '0.82rem',
+                                                  fontStyle: 'italic',
+                                                  color: '#475569',
+                                                  marginTop: '6px',
+                                                  textAlign: 'center',
+                                                }}
+                                              >
+                                                Figure: {photo.caption}
+                                              </div>
+                                            )}
                                           </div>
                                         );
                                       })}
@@ -3280,7 +3590,7 @@ const Categories = () => {
                   textOverflow: 'ellipsis',
                 }}
               >
-                {previewPhoto.name || 'Photo Preview'}
+                {previewPhoto.caption ? `Figure: ${previewPhoto.caption}` : (previewPhoto.name || 'Photo Preview')}
               </span>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -3507,6 +3817,332 @@ const Categories = () => {
                 }}
               >
                 {confirmDialog.confirmText}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Finalize Newsletter Confirmation Modal (matching clean delete modal style) */}
+      {showFinalizeModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !submittingFinalize && setShowFinalizeModal(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            backdropFilter: 'blur(5px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10001,
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="finalize-modal-card"
+            style={{
+              position: 'relative',
+              width: '100%',
+              maxWidth: '430px',
+              backgroundColor: '#ffffff',
+              padding: '24px',
+              borderRadius: '18px',
+              border: '1px solid #e2e8f0',
+              boxShadow: '0 20px 40px -8px rgba(0, 0, 0, 0.22), 0 0 1px 1px rgba(0,0,0,0.06)',
+              boxSizing: 'border-box',
+              animation: 'profilePopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1)',
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+            }}
+          >
+            {/* Green Check Icon Badge */}
+            <div
+              style={{
+                width: '52px',
+                height: '52px',
+                borderRadius: '50%',
+                backgroundColor: '#ecfdf5',
+                border: '1px solid #a7f3d0',
+                color: '#059669',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginBottom: '16px',
+              }}
+            >
+              <IconCheck size={28} strokeWidth={2.4} />
+            </div>
+
+            {/* Title */}
+            <h3
+              style={{
+                margin: '0 0 10px 0',
+                color: '#0f172a',
+                fontSize: '1.25rem',
+                fontWeight: '700',
+              }}
+            >
+              Finalize Submissions
+            </h3>
+
+            {/* Message */}
+            <p
+              style={{
+                margin: '0 0 24px 0',
+                color: '#1e293b',
+                fontSize: '0.94rem',
+                fontWeight: '500',
+                lineHeight: '1.55',
+                padding: '0 8px',
+              }}
+            >
+              Please check your department entries in <strong style={{ color: '#0f172a', fontWeight: '700' }}>Preview Newsletter</strong> before finalizing. Once finalized, editing will be closed and entries cannot be modified.
+            </p>
+
+            {/* Action Buttons */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '12px',
+                width: '100%',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setShowFinalizeModal(false)}
+                disabled={submittingFinalize}
+                style={{
+                  flex: '1',
+                  padding: '10px 18px',
+                  borderRadius: '10px',
+                  border: '1.5px solid #cbd5e1',
+                  backgroundColor: '#f8fafc',
+                  color: '#334155',
+                  fontSize: '0.9rem',
+                  fontWeight: '600',
+                  cursor: submittingFinalize ? 'not-allowed' : 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.backgroundColor = '#f1f5f9';
+                  e.currentTarget.style.borderColor = '#94a3b8';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.backgroundColor = '#f8fafc';
+                  e.currentTarget.style.borderColor = '#cbd5e1';
+                }}
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={handleConfirmFinalize}
+                disabled={submittingFinalize}
+                style={{
+                  flex: '1',
+                  padding: '10px 18px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                  color: '#ffffff',
+                  fontSize: '0.9rem',
+                  fontWeight: '700',
+                  cursor: submittingFinalize ? 'not-allowed' : 'pointer',
+                  boxShadow: '0 2px 10px rgba(5, 150, 105, 0.3)',
+                  transition: 'all 0.15s ease',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.filter = 'brightness(1.08)';
+                  e.currentTarget.style.transform = 'translateY(-1px)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.filter = 'none';
+                  e.currentTarget.style.transform = 'translateY(0)';
+                }}
+              >
+                {submittingFinalize ? (
+                  <>
+                    <IconLoader2 size={16} className="animate-spin" />
+                    <span>Finalizing...</span>
+                  </>
+                ) : (
+                  <span>Confirm Finalize</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Re-open Submissions Confirmation Modal */}
+      {showReopenModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !submittingReopen && setShowReopenModal(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            backdropFilter: 'blur(5px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10001,
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="finalize-modal-card"
+            style={{
+              position: 'relative',
+              width: '100%',
+              maxWidth: '430px',
+              backgroundColor: '#ffffff',
+              padding: '24px',
+              borderRadius: '18px',
+              border: '1px solid #e2e8f0',
+              boxShadow: '0 20px 40px -8px rgba(0, 0, 0, 0.22), 0 0 1px 1px rgba(0,0,0,0.06)',
+              boxSizing: 'border-box',
+              animation: 'profilePopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1)',
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+            }}
+          >
+            {/* Amber Rotate Icon Badge */}
+            <div
+              style={{
+                width: '52px',
+                height: '52px',
+                borderRadius: '50%',
+                backgroundColor: '#fef3c7',
+                border: '1px solid #fde68a',
+                color: '#d97706',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginBottom: '16px',
+              }}
+            >
+              <IconRotateClockwise size={28} strokeWidth={2.2} />
+            </div>
+
+            {/* Title */}
+            <h3
+              style={{
+                margin: '0 0 10px 0',
+                color: '#0f172a',
+                fontSize: '1.25rem',
+                fontWeight: '700',
+              }}
+            >
+              Re-open Submissions
+            </h3>
+
+            {/* Message */}
+            <p
+              style={{
+                margin: '0 0 24px 0',
+                color: '#1e293b',
+                fontSize: '0.94rem',
+                fontWeight: '500',
+                lineHeight: '1.55',
+                padding: '0 8px',
+              }}
+            >
+              Are you sure you want to re-open submissions for this period? Entries and photos will be unlocked for contributors to make further edits.
+            </p>
+
+            {/* Action Buttons */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '12px',
+                width: '100%',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setShowReopenModal(false)}
+                disabled={submittingReopen}
+                style={{
+                  flex: '1',
+                  padding: '10px 18px',
+                  borderRadius: '10px',
+                  border: '1.5px solid #cbd5e1',
+                  backgroundColor: '#f8fafc',
+                  color: '#334155',
+                  fontSize: '0.9rem',
+                  fontWeight: '600',
+                  cursor: submittingReopen ? 'not-allowed' : 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.backgroundColor = '#f1f5f9';
+                  e.currentTarget.style.borderColor = '#94a3b8';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.backgroundColor = '#f8fafc';
+                  e.currentTarget.style.borderColor = '#cbd5e1';
+                }}
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={handleConfirmReopen}
+                disabled={submittingReopen}
+                style={{
+                  flex: '1',
+                  padding: '10px 18px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  background: 'linear-gradient(135deg, #d97706 0%, #b45309 100%)',
+                  color: '#ffffff',
+                  fontSize: '0.9rem',
+                  fontWeight: '700',
+                  cursor: submittingReopen ? 'not-allowed' : 'pointer',
+                  boxShadow: '0 2px 10px rgba(217, 119, 6, 0.3)',
+                  transition: 'all 0.15s ease',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.filter = 'brightness(1.08)';
+                  e.currentTarget.style.transform = 'translateY(-1px)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.filter = 'none';
+                  e.currentTarget.style.transform = 'translateY(0)';
+                }}
+              >
+                {submittingReopen ? (
+                  <>
+                    <IconLoader2 size={16} className="animate-spin" />
+                    <span>Re-opening...</span>
+                  </>
+                ) : (
+                  <span>Confirm Re-open</span>
+                )}
               </button>
             </div>
           </div>

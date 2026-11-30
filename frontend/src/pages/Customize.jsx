@@ -458,7 +458,7 @@ const Customize = () => {
               setAvailableCenterGroups(grps);
               if (grps.length > 0) setAdminUserGroup(grps[0]);
             })
-            .catch(() => {});
+            .catch(() => { });
         } else {
           setAdminUserCenter('');
           setAdminUserGroup('');
@@ -909,7 +909,7 @@ const Customize = () => {
               {/* Role Selection with Preset Dropdown + Custom Type Option */}
               <div className="admin-form-group">
                 <label className="admin-form-label">
-                  <span>Account Role *</span>
+                  <span>Role *</span>
                   {userRoleSelect === 'other' && (
                     <span style={{ fontSize: '0.74rem', color: '#2563eb', fontWeight: '600' }}>
                       (Custom Type)
@@ -938,7 +938,7 @@ const Customize = () => {
                       {isAdmin && <option value="joint director">Joint Director</option>}
                       {isAdmin && <option value="edit">Editor / Compilation Lead</option>}
                       {isAdmin && <option value="admin">Administration Staff</option>}
-                      <option value="other">Other / Custom Role (Type below)...</option>
+                      <option value="other">Other</option>
                     </>
                   )}
                 </select>
@@ -1094,10 +1094,10 @@ const Customize = () => {
                           {!adminUserCenter
                             ? 'Select Center first'
                             : loadingGroups
-                            ? 'Loading departments...'
-                            : availableCenterGroups.length === 0
-                            ? 'No departments found'
-                            : 'Select Department...'}
+                              ? 'Loading departments...'
+                              : availableCenterGroups.length === 0
+                                ? 'No departments found'
+                                : 'Select Department...'}
                         </option>
                         {availableCenterGroups.map((g) => (
                           <option key={g} value={g}>
@@ -1157,7 +1157,7 @@ const Customize = () => {
                   ) : (
                     <>
                       <IconUserPlus size={18} />
-                      <span>Create User Account</span>
+                      <span>Create User</span>
                     </>
                   )}
                 </button>
@@ -2188,10 +2188,10 @@ const Customize = () => {
                           {!editUserCenter
                             ? 'Select Center first'
                             : editLoadingGroups
-                            ? 'Loading departments...'
-                            : editAvailableGroups.length === 0
-                            ? 'No departments found'
-                            : 'Select Department...'}
+                              ? 'Loading departments...'
+                              : editAvailableGroups.length === 0
+                                ? 'No departments found'
+                                : 'Select Department...'}
                         </option>
                         {editAvailableGroups.map((g) => (
                           <option key={g} value={g}>

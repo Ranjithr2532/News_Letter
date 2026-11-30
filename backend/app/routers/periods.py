@@ -71,6 +71,8 @@ def create_period(payload: schemas.PeriodCreate, db: Session = Depends(get_db)):
 def list_periods(
     group_name: Optional[str] = None,
     center: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
     year: Optional[int] = None,
     month: Optional[int] = None,
     months: Optional[float] = None,
@@ -92,7 +94,12 @@ def list_periods(
     elif group_name and group_name.strip().lower() not in ("all", "all groups", "", "undefined", "null"):
         query = query.filter(models.NewsletterPeriod.group_name == group_name)
 
-    if from_year is not None or to_year is not None:
+    if start_date and end_date:
+        query = query.filter(
+            models.NewsletterPeriod.start_date >= start_date,
+            models.NewsletterPeriod.end_date <= end_date,
+        )
+    elif from_year is not None or to_year is not None:
         if from_year is not None and to_year is not None:
             min_y = min(from_year, to_year)
             max_y = max(from_year, to_year)
@@ -118,11 +125,11 @@ def list_periods(
         cutoff = date.today() - timedelta(days=int(months * 30))
         query = query.filter(models.NewsletterPeriod.start_date >= cutoff)
 
-    # Default to current year ONLY if no year, month, months, from_year, to_year filter was provided and all_years is not set
-    if year is None and month is None and months is None and from_year is None and to_year is None and not all_years:
+    # Default to current year ONLY if no filter was provided
+    if year is None and month is None and months is None and from_year is None and to_year is None and start_date is None and end_date is None and not all_years:
         query = query.filter(extract('year', models.NewsletterPeriod.start_date) == date.today().year)
 
-    return query.order_by(models.NewsletterPeriod.start_date.desc()).all()
+    return query.order_by(models.NewsletterPeriod.start_date.asc()).all()
 
 
 @router.get("/years/", response_model=List[int])
@@ -279,6 +286,16 @@ def _append_entry_to_doc(doc: Document, entry, number_str: str):
                         img.save(img_buf, format="JPEG", quality=95)
                         img_buf.seek(0)
                         img_p.add_run().add_picture(img_buf, width=Inches(final_w_in), height=Inches(final_h_in))
+                        if hasattr(photo, "caption") and photo.caption and photo.caption.strip():
+                            caption_p = doc.add_paragraph()
+                            caption_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                            caption_p.paragraph_format.space_before = Pt(2)
+                            caption_p.paragraph_format.space_after = Pt(6)
+                            cap_run = caption_p.add_run(f"Figure: {photo.caption.strip()}")
+                            cap_run.font.name = "Calibri"
+                            cap_run.font.size = Pt(9.5)
+                            cap_run.font.italic = True
+                            cap_run.font.color.rgb = RGBColor(71, 85, 105)
             except Exception as e:
                 print(f"Error inserting picture {photo.file_path}: {e}")
 
@@ -452,8 +469,8 @@ def generate_center_combined_docx(
 
     if start_date and end_date:
         query = query.filter(
-            models.NewsletterPeriod.start_date == start_date,
-            models.NewsletterPeriod.end_date == end_date,
+            models.NewsletterPeriod.start_date >= start_date,
+            models.NewsletterPeriod.end_date <= end_date,
         )
     elif from_year is not None or to_year is not None:
         if from_year is not None and to_year is not None:
@@ -527,11 +544,13 @@ def generate_center_combined_docx(
 
         cat_entries = (
             db.query(models.NewsletterEntry)
+            .join(models.NewsletterPeriod, models.NewsletterEntry.period_id == models.NewsletterPeriod.id)
             .filter(
                 models.NewsletterEntry.period_id.in_(period_ids),
                 models.NewsletterEntry.category_id.in_(same_name_cat_ids),
             )
             .order_by(
+                models.NewsletterPeriod.start_date.asc(),
                 models.NewsletterEntry.group_name.asc(),
                 models.NewsletterEntry.display_order.asc(),
                 models.NewsletterEntry.id.asc(),
@@ -553,8 +572,14 @@ def generate_center_combined_docx(
         handled_entry_ids = {e.id for c in categories_data for e in c["entries"]}
         all_period_entries = (
             db.query(models.NewsletterEntry)
+            .join(models.NewsletterPeriod, models.NewsletterEntry.period_id == models.NewsletterPeriod.id)
             .filter(models.NewsletterEntry.period_id.in_(period_ids))
-            .order_by(models.NewsletterEntry.group_name.asc(), models.NewsletterEntry.display_order.asc(), models.NewsletterEntry.id.asc())
+            .order_by(
+                models.NewsletterPeriod.start_date.asc(),
+                models.NewsletterEntry.group_name.asc(),
+                models.NewsletterEntry.display_order.asc(),
+                models.NewsletterEntry.id.asc(),
+            )
             .all()
         )
         unhandled_entries = [e for e in all_period_entries if e.id not in handled_entry_ids]

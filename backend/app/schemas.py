@@ -142,9 +142,14 @@ class PhotoRead(BaseModel):
     entry_id: int
     file_path: str
     original_filename: Optional[str] = None
+    caption: Optional[str] = None
     uploaded_by: int
     display_order: int
     uploaded_at: datetime
+
+
+class PhotoUpdate(BaseModel):
+    caption: Optional[str] = None
 
 
 # ---------- Newsletter Entry ----------

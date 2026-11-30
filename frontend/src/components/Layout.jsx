@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useUser } from '../context/UserContext';
+import { useTheme } from '../context/ThemeContext';
 import NotificationBell from './NotificationBell';
 import {
   IconCalendar,
@@ -13,10 +14,13 @@ import {
   IconUsersGroup,
   IconShield,
   IconBook,
+  IconSun,
+  IconMoon,
 } from '@tabler/icons-react';
 
 const Layout = () => {
   const { user, logout, switchActiveRole } = useUser();
+  const { isDarkMode, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const [profileOpen, setProfileOpen] = useState(false);
   const profileRef = useRef(null);
@@ -140,8 +144,29 @@ const Layout = () => {
         </div>
 
         <div className="topbar-right">
-          {/* Notification Bell (for GH and Scientists, not Admin or CH) */}
-          {!isAdmin && !isChUser && <NotificationBell />}
+          {/* Bright / Dark Mode Toggle Button */}
+          <button
+            type="button"
+            className="theme-mode-toggle-btn"
+            onClick={toggleTheme}
+            title={isDarkMode ? 'Switch to Bright Mode' : 'Switch to Dark Mode'}
+            aria-label={isDarkMode ? 'Switch to Bright Mode' : 'Switch to Dark Mode'}
+          >
+            {isDarkMode ? (
+              <>
+                <IconSun size={17} className="theme-toggle-icon sun" />
+                <span className="theme-toggle-label">Bright</span>
+              </>
+            ) : (
+              <>
+                <IconMoon size={17} className="theme-toggle-icon moon" />
+                <span className="theme-toggle-label">Dark</span>
+              </>
+            )}
+          </button>
+
+          {/* Notification Bell (for GH and Scientists, not Admin, CH, or Editor) */}
+          {!isAdmin && !isChUser && !isEditor && <NotificationBell />}
 
           {/* Profile Avatar Button with Hover/Click Popover */}
           <div

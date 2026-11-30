@@ -37,10 +37,20 @@ import {
 } from '@tabler/icons-react';
 
 const getMonthBlockClass = (monthIndex) => {
-  if (monthIndex < 4) return 'month-block-1'; // Jan - Apr: Corporate Navy & Royal Blue
-  if (monthIndex < 8) return 'month-block-2'; // May - Aug: Deep Steel & Indigo
-  return 'month-block-3'; // Sep - Dec: Slate Teal & Ocean Slate
+  if (monthIndex < 4) return 'month-block-1'; // Jan - Apr: Vibrant Royal Blue
+  if (monthIndex < 8) return 'month-block-2'; // May - Aug: Vibrant Deep Indigo
+  return 'month-block-3'; // Sep - Dec: Fresh Teal & Emerald
 };
+
+export const MONTH_NAMES_FULL = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+];
+
+export const MONTH_NAMES_ABBREV = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+];
 
 const Periods = () => {
   const { user } = useUser();
@@ -51,7 +61,13 @@ const Periods = () => {
   const isAdmin = currentRole === 'admin';
   const isChUser = currentRole === 'ch';
   const isGhUser = currentRole === 'gh';
-  const currentYearStr = String(new Date().getFullYear());
+  const curYr = new Date().getFullYear();
+  const curMonth = new Date().getMonth() + 1;
+  const currentYearStr = String(curYr);
+  const defaultFromYear = currentYearStr;
+  const defaultFromMonth = '1';
+  const defaultToYear = currentYearStr;
+  const defaultToMonth = '12'; // Default to full 12 months (Jan to Dec)
 
   const [periods, setPeriods] = useState([]);
   const [availableYears, setAvailableYears] = useState([]);
@@ -64,6 +80,8 @@ const Periods = () => {
 
   // 12-Month Publication Calendar Modal (for Editor)
   const [showPublicationCalendarModal, setShowPublicationCalendarModal] = useState(false);
+  const [showPublishedNewslettersModal, setShowPublishedNewslettersModal] = useState(false);
+  const [publishedMonthFilter, setPublishedMonthFilter] = useState('all');
   const [calendarSelectedYear, setCalendarSelectedYear] = useState(currentYearStr);
   const [selectedCalendarMonthIndex, setSelectedCalendarMonthIndex] = useState(new Date().getMonth());
 
@@ -103,6 +121,8 @@ const Periods = () => {
   const [selectedContributorId, setSelectedContributorId] = useState('all');
   const [previewPhoto, setPreviewPhoto] = useState(null);
   const [submittingFinalize, setSubmittingFinalize] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
+  const [publishedPdfModal, setPublishedPdfModal] = useState(null);
 
   // Re-open / Unlock popup state (for GH & Admin roles)
   const [reopenModalPeriod, setReopenModalPeriod] = useState(null);
@@ -119,10 +139,142 @@ const Periods = () => {
   // Defaults to current year (e.g. '2026') on mount
   const [filterMode, setFilterMode] = useState(currentYearStr);
 
-  // Multi-Year Range Selection State
-  const [yearSelectionType, setYearSelectionType] = useState('range');
-  const [selectedFromYear, setSelectedFromYear] = useState(currentYearStr);
-  const [selectedToYear, setSelectedToYear] = useState(currentYearStr);
+  // Year & Month Range Filter States (FROM & TO)
+  const [selectedFromYear, setSelectedFromYear] = useState(defaultFromYear);
+  const [selectedFromMonth, setSelectedFromMonth] = useState(defaultFromMonth);
+  const [selectedToYear, setSelectedToYear] = useState(defaultToYear);
+  const [selectedToMonth, setSelectedToMonth] = useState(defaultToMonth);
+
+  // Single Popup State for FROM / TO Picker
+  const [activePicker, setActivePicker] = useState(null); // null | 'FROM' | 'TO'
+  const [pickerStep, setPickerStep] = useState(1); // 1 = Years, 2 = Months
+  const [pickerTempYear, setPickerTempYear] = useState(curYr);
+  const pickerRef = useRef(null);
+
+  // Close popup on Escape key or clicking outside
+  useEffect(() => {
+    if (!activePicker) return;
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setActivePicker(null);
+      }
+    };
+
+    const handleMouseDown = (e) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target)) {
+        const clickedTrigger = e.target.closest('[data-picker-trigger]');
+        if (!clickedTrigger) {
+          setActivePicker(null);
+        }
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handleMouseDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleMouseDown);
+    };
+  }, [activePicker]);
+
+  const handleTogglePicker = (target) => {
+    if (activePicker === target) {
+      setActivePicker(null);
+    } else {
+      const curValYear = target === 'FROM' ? parseInt(selectedFromYear, 10) : parseInt(selectedToYear, 10);
+      const fromY = parseInt(selectedFromYear, 10) || curYr;
+      const initialYear = target === 'TO' ? Math.max(curValYear || curYr, fromY) : (curValYear || curYr);
+      setPickerTempYear(initialYear);
+      setPickerStep(1); // Clicking a field opens Step 1 - Years
+      setActivePicker(target);
+    }
+  };
+
+  const applyRangeFilter = (fromYearStr, fromMonthStr, toYearStr, toMonthStr) => {
+    setSelectedFromYear(fromYearStr);
+    setSelectedFromMonth(fromMonthStr);
+    setSelectedToYear(toYearStr);
+    setSelectedToMonth(toMonthStr);
+
+    const fY = parseInt(fromYearStr, 10);
+    const fM = parseInt(fromMonthStr, 10);
+    const tY = parseInt(toYearStr, 10);
+    const tM = parseInt(toMonthStr, 10);
+
+    const sPad = String(fM).padStart(2, '0');
+    const ePad = String(tM).padStart(2, '0');
+    const lastDayTo = new Date(tY, tM, 0).getDate();
+    const sDate = `${fY}-${sPad}-01`;
+    const eDate = `${tY}-${ePad}-${String(lastDayTo).padStart(2, '0')}`;
+
+    const targetCenter = isEditor ? selectedCenter : (isChUser ? user?.center : undefined);
+    fetchAvailableCategories(selectedGroup, targetCenter, fromYearStr, toYearStr, (fY === tY && fM === tM) ? String(fM) : '', sDate, eDate);
+  };
+
+  const handleSelectFrom = (year, month) => {
+    const fY = parseInt(year, 10);
+    const fM = parseInt(month, 10);
+    let tY = parseInt(selectedToYear, 10);
+    let tM = parseInt(selectedToMonth, 10);
+
+    // If user picks a FROM later than TO, set TO to the same month
+    if (fY * 12 + fM > tY * 12 + tM) {
+      tY = fY;
+      tM = fM;
+    }
+
+    applyRangeFilter(String(fY), String(fM), String(tY), String(tM));
+  };
+
+  const handleSelectTo = (year, month) => {
+    let fY = parseInt(selectedFromYear, 10);
+    let fM = parseInt(selectedFromMonth, 10);
+    const tY = parseInt(year, 10);
+    const tM = parseInt(month, 10);
+
+    // If the user picks a TO earlier than FROM, set FROM to the same month automatically
+    if (tY * 12 + tM < fY * 12 + fM) {
+      fY = tY;
+      fM = tM;
+    }
+
+    applyRangeFilter(String(fY), String(fM), String(tY), String(tM));
+  };
+
+  // Every year from 2023 up to the current year (newest/current year first)
+  const selectablePickerYears = useMemo(() => {
+    const list = [];
+    for (let y = curYr; y >= 2023; y--) {
+      list.push(y);
+    }
+    return list.length > 0 ? list : [curYr];
+  }, [curYr]);
+
+  // Selected year for the static 12-month calendar grid
+  const [selectedGridYear, setSelectedGridYear] = useState(String(curYr));
+
+  // Backward-compatibility aliases for legacy helpers and child functions
+  const selectedFilterYear = selectedGridYear;
+  const setSelectedFilterYear = (yr) => {
+    const yrStr = String(yr);
+    setSelectedGridYear(yrStr);
+    setSelectedFromYear(yrStr);
+    setSelectedFromMonth('1');
+    setSelectedToYear(yrStr);
+    setSelectedToMonth('12');
+    const targetCenter = isEditor ? selectedCenter : (isChUser ? user?.center : undefined);
+    fetchPeriods(yrStr, yrStr, '', selectedGroup, targetCenter, 'year', yrStr, yrStr);
+    fetchAvailableCategories(selectedGroup, targetCenter, yrStr, yrStr);
+  };
+  const selectedFilterMonth = selectedFromMonth === selectedToMonth && selectedFromYear === selectedToYear ? selectedFromMonth : '';
+  const setSelectedFilterMonth = (mo) => {
+    if (mo) {
+      applyRangeFilter(selectedFromYear, String(mo), selectedToYear, String(mo));
+    } else {
+      applyRangeFilter(selectedFromYear, '1', selectedToYear, '12');
+    }
+  };
 
   // Available Categories for Category-Wise Filter & Download
   const [availableCategories, setAvailableCategories] = useState([]);
@@ -131,11 +283,6 @@ const Periods = () => {
   const [categorySearchQuery, setCategorySearchQuery] = useState('');
   const categoryDropdownRef = useRef(null);
   const categorySearchInputRef = useRef(null);
-
-  // Top Specific Filter (Year & Month & Half) - default to current year
-  const [selectedFilterYear, setSelectedFilterYear] = useState(currentYearStr);
-  const [selectedFilterMonth, setSelectedFilterMonth] = useState('');
-  const [selectedFilterHalf, setSelectedFilterHalf] = useState('');
 
   const fetchPublishedUploads = async () => {
     try {
@@ -316,13 +463,11 @@ const Periods = () => {
       url += params.join('&');
       const res = await api.get(url);
       const fetchedYears = res?.data || [];
-      const curYr = new Date().getFullYear();
       const defaultYears = [curYr, curYr - 1, curYr - 2, curYr - 3];
       const combined = Array.from(new Set([...fetchedYears, ...defaultYears])).sort((a, b) => b - a);
       setAvailableYears(combined);
     } catch (err) {
       console.error('Failed to fetch period years:', err);
-      const curYr = new Date().getFullYear();
       setAvailableYears([curYr, curYr - 1, curYr - 2, curYr - 3]);
     }
   };
@@ -378,7 +523,6 @@ const Periods = () => {
     }
   };
 
-  const curYr = new Date().getFullYear();
 
   // 1. Top 3 quick buttons: Current Year + 2 previous years (Total 3 years: e.g. 2026, 2025, 2024)
   const topThreeYears = useMemo(() => [curYr, curYr - 1, curYr - 2], [curYr]);
@@ -397,23 +541,6 @@ const Periods = () => {
     list.sort((a, b) => b - a);
     return list;
   }, [curYr, topThreeYears, availableYears]);
-
-  // 3. Selectable Years in Dropdowns: Up to Current Year, going back to 2023
-  const allSelectableYears = useMemo(() => {
-    const list = [];
-    for (let y = curYr; y >= 2023; y--) {
-      list.push(y);
-    }
-    const combined = Array.from(new Set([...list, ...availableYears])).sort((a, b) => b - a);
-    return combined;
-  }, [curYr, availableYears]);
-
-  // 4. Selectable To-Years in Dropdown: Only years >= selectedFromYear
-  const toYearOptions = useMemo(() => {
-    const fromY = parseInt(selectedFromYear, 10);
-    if (isNaN(fromY)) return allSelectableYears;
-    return allSelectableYears.filter((yr) => yr >= fromY);
-  }, [allSelectableYears, selectedFromYear]);
 
   // 12-Month Calendar Grid Data for the Editor Publication Timetable
   const calendarMonthsData = useMemo(() => {
@@ -471,15 +598,50 @@ const Periods = () => {
     });
   }, [calendarSelectedYear, publishedUploads, currentYearStr]);
 
+  const yearUploadsList = useMemo(() => {
+    const yr = String(calendarSelectedYear || selectedFilterYear || currentYearStr);
+    const items = Object.values(publishedUploads).filter((item) => {
+      if (!item || !item.start_date) return false;
+      return item.start_date.startsWith(yr);
+    });
+    items.sort((a, b) => (a.start_date > b.start_date ? 1 : -1));
+    return items;
+  }, [publishedUploads, calendarSelectedYear, selectedFilterYear, currentYearStr]);
+
+  const filteredYearUploadsList = useMemo(() => {
+    if (publishedMonthFilter === 'all') return yearUploadsList;
+    const padMo = String(publishedMonthFilter).padStart(2, '0');
+    return yearUploadsList.filter((item) => {
+      const parts = (item.start_date || '').split('-');
+      return parts[1] === padMo;
+    });
+  }, [yearUploadsList, publishedMonthFilter]);
+
+  const formatPublishedDate = (sDate, eDate) => {
+    if (!sDate) return '';
+    try {
+      const parts = sDate.split('-');
+      const mIdx = parseInt(parts[1], 10) - 1;
+      const mName = MONTH_NAMES_FULL[mIdx] || parts[1];
+      const sDay = parts[2];
+      const eDay = eDate ? eDate.split('-')[2] : '';
+      return `${mName} ${sDay}${eDay ? ` – ${eDay}` : ''}, ${parts[0]}`;
+    } catch {
+      return `${sDate} to ${eDate}`;
+    }
+  };
+
   const fetchPeriods = async (
     mode = currentYearStr,
     filterYear = selectedFilterYear,
     filterMonth = selectedFilterMonth,
     grp = selectedGroup,
     targetCenter = (isEditor ? selectedCenter : isChUser ? user?.center : undefined),
-    rangeType = yearSelectionType,
+    rangeType = 'range',
     fromYr = selectedFromYear,
-    toYr = selectedToYear
+    toYr = selectedToYear,
+    sDateOverride = null,
+    eDateOverride = null
   ) => {
     setLoading(true);
     setError('');
@@ -497,7 +659,10 @@ const Periods = () => {
         if (userGroup) params.push(`group_name=${encodeURIComponent(userGroup)}`);
       }
 
-      if (mode === 'all' || filterYear === 'all' || rangeType === 'all') {
+      if (sDateOverride && eDateOverride) {
+        params.push(`start_date=${sDateOverride}`);
+        params.push(`end_date=${eDateOverride}`);
+      } else if (mode === 'all' || filterYear === 'all' || rangeType === 'all') {
         params.push('all_years=true');
         if (filterMonth) {
           params.push(`month=${filterMonth}`);
@@ -568,16 +733,15 @@ const Periods = () => {
     if (isEditor) {
       setCenterGroups([]);
     }
-    setSelectedFromYear(currentYearStr);
-    setSelectedToYear(currentYearStr);
-    setSelectedFilterMonth('');
-    setSelectedFilterHalf('');
-    setSelectedFilterYear(currentYearStr);
-    setFilterMode('range');
-    setYearSelectionType('range');
+    setSelectedGridYear(String(curYr));
+    setSelectedFromYear(defaultFromYear);
+    setSelectedFromMonth(defaultFromMonth);
+    setSelectedToYear(defaultToYear);
+    setSelectedToMonth(defaultToMonth);
     setSelectedFilterCategory('all');
+    setActivePicker(null);
 
-    fetchPeriods('range', '', '', 'all', defaultCenter, 'range', currentYearStr, currentYearStr);
+    fetchPeriods(String(curYr), String(curYr), '', 'all', defaultCenter, 'year', String(curYr), String(curYr));
     fetchAvailableYears('all', defaultCenter);
     fetchAvailableCategories('all', defaultCenter);
   };
@@ -640,6 +804,15 @@ const Periods = () => {
           p.id === finalizeModalPeriod.id ? { ...p, edit: false } : p
         )
       );
+      setPreviewPeriodMeta((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          periodsInHalf: (prev.periodsInHalf || []).map((p) =>
+            p.id === finalizeModalPeriod.id ? { ...p, edit: false } : p
+          ),
+        };
+      });
       setFinalizeModalPeriod(null);
     } catch (err) {
       console.error('Failed to finalize period:', err);
@@ -807,46 +980,14 @@ const Periods = () => {
           filenameLabel += `_Month_${padMo}`;
         }
       } else {
-        // Fall back to active filter state
-        if (yearSelectionType === 'past2' || filterMode === 'past2') {
-          url += `&from_year=${curYr - 1}&to_year=${curYr}`;
-          filenameLabel += `_${curYr - 1}_to_${curYr}`;
-          if (selectedFilterMonth) {
-            url += `&month=${selectedFilterMonth}`;
-            filenameLabel += `_Month_${String(selectedFilterMonth).padStart(2, '0')}`;
-          }
-        } else if (yearSelectionType === 'past3' || filterMode === 'past3') {
-          url += `&from_year=${curYr - 2}&to_year=${curYr}`;
-          filenameLabel += `_${curYr - 2}_to_${curYr}`;
-          if (selectedFilterMonth) {
-            url += `&month=${selectedFilterMonth}`;
-            filenameLabel += `_Month_${String(selectedFilterMonth).padStart(2, '0')}`;
-          }
-        } else if (yearSelectionType === 'range' || filterMode === 'range') {
-          const minY = Math.min(parseInt(selectedFromYear, 10), parseInt(selectedToYear, 10));
-          const maxY = Math.max(parseInt(selectedFromYear, 10), parseInt(selectedToYear, 10));
-          url += `&from_year=${minY}&to_year=${maxY}`;
-          filenameLabel += `_${minY}_to_${maxY}`;
-          if (selectedFilterMonth) {
-            url += `&month=${selectedFilterMonth}`;
-            filenameLabel += `_Month_${String(selectedFilterMonth).padStart(2, '0')}`;
-          }
-        } else if (yearSelectionType === 'all' || filterMode === 'all' || selectedFilterYear === 'all') {
-          url += '&all_years=true';
-          filenameLabel += '_All_Years';
-          if (selectedFilterMonth) {
-            url += `&month=${selectedFilterMonth}`;
-            filenameLabel += `_Month_${String(selectedFilterMonth).padStart(2, '0')}`;
-          }
-        } else {
-          const yr = parseInt(selectedFilterYear || currentYearStr, 10);
-          url += `&year=${yr}`;
-          filenameLabel += `_Year_${yr}`;
-          if (selectedFilterMonth) {
-            url += `&month=${selectedFilterMonth}`;
-            filenameLabel += `_Month_${String(selectedFilterMonth).padStart(2, '0')}`;
-          }
-        }
+        // Fall back to active filter range
+        const sPad = String(selectedFromMonth).padStart(2, '0');
+        const ePad = String(selectedToMonth).padStart(2, '0');
+        const lastDay = new Date(parseInt(selectedToYear, 10), parseInt(selectedToMonth, 10), 0).getDate();
+        const sDate = `${selectedFromYear}-${sPad}-01`;
+        const eDate = `${selectedToYear}-${ePad}-${String(lastDay).padStart(2, '0')}`;
+        url += `&start_date=${sDate}&end_date=${eDate}`;
+        filenameLabel += `_${sDate}_to_${eDate}`;
       }
 
       const response = await api.get(url, {
@@ -885,130 +1026,73 @@ const Periods = () => {
     }
   };
 
-  // Helper: Group periods array into Month Cards (each card represents one month with Half 1 & Half 2)
+  // Helper: Group periods array into Month Cards based on date range
   const groupPeriodsIntoMonthCards = (
     periodsList,
-    currentMode,
-    currentYearFilter,
-    currentMonthFilter,
-    rangeType = yearSelectionType,
-    fromYr = selectedFromYear,
-    toYr = selectedToYear
+    sDateStr = `${curYr}-01-01`,
+    eDateStr = `${curYr}-12-31`
   ) => {
     const monthMap = {};
-    const monthNamesFull = [
-      'January',
-      'February',
-      'March',
-      'April',
-      'May',
-      'June',
-      'July',
-      'August',
-      'September',
-      'October',
-      'November',
-      'December',
-    ];
-    const monthNamesAbbrev = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
 
-    // Determine which years to populate
-    let targetYears = [];
-    if (rangeType === 'range' || currentMode === 'range') {
-      const minY = Math.min(parseInt(fromYr || curYr - 2, 10), parseInt(toYr || curYr, 10));
-      const maxY = Math.max(parseInt(fromYr || curYr - 2, 10), parseInt(toYr || curYr, 10));
-      for (let y = maxY; y >= minY; y--) {
-        targetYears.push(y);
+    const [sY, sM] = (sDateStr || `${curYr}-01-01`).split('-').map(Number);
+    const [eY, eM] = (eDateStr || `${curYr}-12-31`).split('-').map(Number);
+
+    const minTotal = sY * 12 + (sM - 1);
+    const maxTotal = eY * 12 + (eM - 1);
+
+    // Pre-populate all months in the selected range
+    for (let total = minTotal; total <= maxTotal; total++) {
+      const y = Math.floor(total / 12);
+      const mIdx = total % 12;
+      const padMo = String(mIdx + 1).padStart(2, '0');
+      const monthKey = `${y}-${padMo}`;
+      const lastDay = new Date(y, mIdx + 1, 0).getDate();
+
+      const h1Start = `${y}-${padMo}-01`;
+      const h1End = `${y}-${padMo}-15`;
+      const h2Start = `${y}-${padMo}-16`;
+      const h2End = `${y}-${padMo}-${String(lastDay).padStart(2, '0')}`;
+
+      const h1Overlaps = h1Start <= eDateStr && h1End >= sDateStr;
+      const h2Overlaps = h2Start <= eDateStr && h2End >= sDateStr;
+
+      if (!h1Overlaps && !h2Overlaps) {
+        continue;
       }
-    } else if (rangeType === 'past2' || currentMode === 'past2') {
-      targetYears = [curYr, curYr - 1];
-    } else if (rangeType === 'past3' || currentMode === 'past3') {
-      targetYears = [curYr, curYr - 1, curYr - 2];
-    } else if (currentYearFilter && currentYearFilter !== 'all' && rangeType === 'single') {
-      targetYears = [parseInt(currentYearFilter, 10)];
-    } else if (currentMode === 'all' || currentYearFilter === 'all' || rangeType === 'all') {
-      const yearsFromPeriods = periodsList
-        .map((p) => (p.start_date ? parseInt(p.start_date.split('-')[0], 10) : null))
-        .filter(Boolean);
-      const allYearsSet = new Set([...topThreeYears, ...yearsFromPeriods, parseInt(currentYearStr, 10)]);
-      targetYears = Array.from(allYearsSet).sort((a, b) => b - a);
-    } else if (currentMode && currentMode !== 'recent' && currentMode !== 'custom' && !isNaN(parseInt(currentMode, 10))) {
-      targetYears = [parseInt(currentMode, 10)];
-    } else {
-      targetYears = [parseInt(currentYearStr, 10)];
+
+      monthMap[monthKey] = {
+        yearMonthStr: monthKey,
+        year: y,
+        monthIndex: mIdx,
+        monthName: `${MONTH_NAMES_FULL[mIdx]} ${y}`,
+        monthAbbrev: MONTH_NAMES_ABBREV[mIdx],
+        lastDayOfMonth: lastDay,
+        h1Overlaps,
+        h2Overlaps,
+        half1: [],
+        half2: [],
+      };
     }
 
-    // Determine which months to populate (0..11 or specific selectedFilterMonth - 1)
-    const targetMonths = currentMonthFilter
-      ? [parseInt(currentMonthFilter, 10) - 1]
-      : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-
-    // Pre-populate all target months for target years
-    targetYears.forEach((year) => {
-      targetMonths.forEach((monthIndex) => {
-        if (monthIndex < 0 || monthIndex > 11) return;
-        const padMonth = String(monthIndex + 1).padStart(2, '0');
-        const monthKey = `${year}-${padMonth}`;
-        const lastDay = new Date(year, monthIndex + 1, 0).getDate();
-        monthMap[monthKey] = {
-          yearMonthStr: monthKey,
-          year,
-          monthIndex,
-          monthName: `${monthNamesFull[monthIndex]} ${year}`,
-          monthAbbrev: monthNamesAbbrev[monthIndex],
-          lastDayOfMonth: lastDay,
-          half1: [],
-          half2: [],
-        };
-      });
-    });
-
-    // Merge existing DB periods into half1 and half2
+    // Merge DB periods into their respective month cards
     periodsList.forEach((period) => {
       if (!period.start_date) return;
       const [yStr, mStr, dStr] = period.start_date.split('-');
-      const year = parseInt(yStr, 10);
-      const monthIndex = parseInt(mStr, 10) - 1;
+      const pYear = parseInt(yStr, 10);
+      const pMonthIndex = parseInt(mStr, 10) - 1;
       const day = parseInt(dStr, 10);
-      const padMonth = String(monthIndex + 1).padStart(2, '0');
-      const monthKey = `${year}-${padMonth}`;
+      const pTotal = pYear * 12 + pMonthIndex;
 
-      // If a specific month is selected, skip any period that belongs to other months
-      if (currentMonthFilter && (monthIndex + 1) !== parseInt(currentMonthFilter, 10)) {
-        return;
-      }
+      if (pTotal < minTotal || pTotal > maxTotal) return;
 
+      const padMonth = String(pMonthIndex + 1).padStart(2, '0');
+      const monthKey = `${pYear}-${padMonth}`;
       if (monthMap[monthKey]) {
         if (day <= 15) {
           monthMap[monthKey].half1.push(period);
         } else {
           monthMap[monthKey].half2.push(period);
         }
-      } else if (currentMode === 'all' || currentYearFilter === 'all' || rangeType === 'all' || rangeType === 'range' || rangeType === 'past2' || rangeType === 'past3') {
-        const lastDay = new Date(year, monthIndex + 1, 0).getDate();
-        monthMap[monthKey] = {
-          yearMonthStr: monthKey,
-          year,
-          monthIndex,
-          monthName: `${monthNamesFull[monthIndex]} ${year}`,
-          monthAbbrev: monthNamesAbbrev[monthIndex],
-          lastDayOfMonth: lastDay,
-          half1: day <= 15 ? [period] : [],
-          half2: day > 15 ? [period] : [],
-        };
       }
     });
 
@@ -1017,11 +1101,10 @@ const Periods = () => {
       m.half2.sort((a, b) => (a.group_name || '').localeCompare(b.group_name || ''));
     });
 
-    // Sort years descending, then months ascending Jan to Dec (1 to 12)
     const sortedKeys = Object.keys(monthMap).sort((a, b) => {
       const [yA, mA] = a.split('-').map(Number);
       const [yB, mB] = b.split('-').map(Number);
-      if (yA !== yB) return yB - yA;
+      if (yA !== yB) return yA - yB;
       return mA - mB;
     });
 
@@ -1235,7 +1318,7 @@ const Periods = () => {
   };
 
   // Open Preview Modal from Period Half Row
-  const handleHalfPreviewClick = async (e, periodsInHalf, rangeLabel, monthData, halfNum) => {
+  const handleHalfPreviewClick = async (e, periodsInHalf, rangeLabel, monthData, halfNum, publishedUpload = null) => {
     if (e) e.stopPropagation();
 
     const yr = monthData.year;
@@ -1274,7 +1357,9 @@ const Periods = () => {
       monthData,
       halfNum,
       periodsInHalf: periodsInHalf || [],
+      publishedUpload,
     });
+    setCompareMode(false);
 
     setShowPeriodPreviewModal(true);
     setSelectedCenterFilter('all');
@@ -1339,8 +1424,8 @@ const Periods = () => {
     }
   };
 
-  const handleEmptyHalfPreviewClick = (e, monthData, halfNum, rangeLabel) => {
-    handleHalfPreviewClick(e, [], rangeLabel, monthData, halfNum);
+  const handleEmptyHalfPreviewClick = (e, monthData, halfNum, rangeLabel, publishedUpload = null) => {
+    handleHalfPreviewClick(e, [], rangeLabel, monthData, halfNum, publishedUpload);
   };
 
   // Open Department Selection Modal to Download
@@ -1482,98 +1567,23 @@ const Periods = () => {
         <div
           className="half-row clickable"
           onClick={() => handleHalfRowClick(periodsInHalf, rangeLabel)}
-          title={rowTooltip}
+          title="Click to open categories"
         >
-          {/* Left side: Badge + Clean Date Range */}
+          {/* Left side: Date Range */}
           <div className="half-left-meta">
-            <div className="half-pill-badge">
-              {halfNum === 1 ? 'H1' : 'H2'}
-            </div>
-
-            <div className="half-details">
-              <span className="half-date-label" style={{ whiteSpace: 'nowrap' }}>
-                {rangeLabel}
-              </span>
-            </div>
+            <span className="half-date-label">
+              {rangeLabel}
+            </span>
           </div>
 
           {/* Right side: Action Buttons */}
           <div className="half-actions-group">
-            {/* Official Published PDF icon button (Visible when published by Editor, on LEFT side of Open status badge) */}
-            {publishedUpload && (
-              <button
-                type="button"
-                className="action-icon-btn pdf-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  window.open(publishedUpload.file_url, '_blank', 'noopener,noreferrer');
-                }}
-                title={`View published official newsletter PDF (${publishedUpload.title || publishedUpload.file_name})`}
-                aria-label="View published PDF"
-              >
-                <IconFileText size={15} strokeWidth={2.2} />
-              </button>
-            )}
-
-              {/* Status Badge: Finalized (Only shown when locked) */ }
-            {allFinalized && (
-              <span
-                className="status-badge-finalized"
-                title="Finalized (View-only for all users). Click to view categories."
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleHalfRowClick(periodsInHalf, rangeLabel);
-                }}
-                style={{ cursor: 'pointer' }}
-              >
-                <IconLock size={12} />
-                <span>Finalized</span>
-              </span>
-            )}
-
-            {/* GH Finalize Action Button (Group Head only) */}
-            {myGhPeriod && myGhPeriod.edit !== false && (
-              <button
-                type="button"
-                className="action-icon-btn finalize"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setFinalizeModalPeriod(myGhPeriod);
-                }}
-                title="Finalize newsletter"
-                aria-label="Finalize newsletter"
-              >
-                <IconCheck size={15} strokeWidth={2.5} />
-              </button>
-            )}
-
-            {/* GH Re-open (Unlock) Action Button */}
-            {myGhPeriod && myGhPeriod.edit === false && (
-              <button
-                type="button"
-                className="action-icon-btn reopen"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setReopenModalPeriod(myGhPeriod);
-                }}
-                title="Re-open newsletter for editing"
-                aria-label="Re-open newsletter"
-                style={{
-                  backgroundColor: '#fffbeb',
-                  color: '#b45309',
-                  border: '1px solid #fde68a',
-                }}
-              >
-                <IconLockOpen size={15} strokeWidth={2.4} />
-              </button>
-            )}
-
             {/* Preview Eye Button */}
             <button
               type="button"
               className="action-icon-btn preview"
-              onClick={(e) => handleHalfPreviewClick(e, periodsInHalf, rangeLabel, monthData, halfNum)}
-              title={`Preview entries for ${rangeLabel}`}
+              onClick={(e) => handleHalfPreviewClick(e, periodsInHalf, rangeLabel, monthData, halfNum, publishedUpload)}
+              title="Preview entries"
               aria-label="Preview newsletter entries"
             >
               <IconEye size={15} />
@@ -1584,7 +1594,7 @@ const Periods = () => {
               type="button"
               className="action-icon-btn download"
               onClick={(e) => handleHalfDownloadClick(e, periodsInHalf, rangeLabel, monthData, halfNum)}
-              title="Download"
+              title="Download Word (.docx)"
               disabled={isAnyDownloading}
               aria-label="Download newsletter docx"
             >
@@ -1595,16 +1605,19 @@ const Periods = () => {
               )}
             </button>
 
-            {/* View Chevron Link */}
-            <div
-              className="chevron-arrow"
-              onClick={() => handleHalfRowClick(periodsInHalf, rangeLabel)}
-              title="View Categories"
-              role="button"
-              tabIndex={0}
+            {/* Open Button */}
+            <button
+              type="button"
+              className="open-categories-pill"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleHalfRowClick(periodsInHalf, rangeLabel);
+              }}
+              title="Open"
             >
-              <IconChevronRight size={18} />
-            </div>
+              <span>Open</span>
+              <IconChevronRight size={13} strokeWidth={2.5} />
+            </button>
           </div>
         </div>
       );
@@ -1616,45 +1629,23 @@ const Periods = () => {
         <div
           className="half-row clickable"
           onClick={() => handleEmptyHalfClick(monthData, halfNum, rangeLabel)}
-          title={isEditor ? `Period: ${rangeLabel}. Click to inspect categories.` : `Period: ${rangeLabel}. Click to open and add entries.`}
+          title="Click to open categories"
         >
-          {/* Left side: Badge + Date Range */}
+          {/* Left side: Date Range */}
           <div className="half-left-meta">
-            <div className="half-pill-badge">
-              {halfNum === 1 ? 'H1' : 'H2'}
-            </div>
-
-            <div className="half-details">
-              <span className="half-date-label" style={{ whiteSpace: 'nowrap' }}>
-                {rangeLabel}
-              </span>
-            </div>
+            <span className="half-date-label">
+              {rangeLabel}
+            </span>
           </div>
 
           {/* Right side: Actions */}
           <div className="half-actions-group">
-            {/* Official Published PDF icon button (if uploaded for this cycle, on LEFT of Open status badge) */}
-            {publishedUpload && (
-              <button
-                type="button"
-                className="action-icon-btn pdf-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  window.open(publishedUpload.file_url, '_blank', 'noopener,noreferrer');
-                }}
-                title={`View published official newsletter PDF (${publishedUpload.title || publishedUpload.file_name})`}
-                aria-label="View published PDF"
-              >
-                <IconFileText size={15} strokeWidth={2.2} />
-              </button>
-            )}
-
             {/* Preview Eye Button */}
             <button
               type="button"
               className="action-icon-btn preview"
-              onClick={(e) => handleEmptyHalfPreviewClick(e, monthData, halfNum, rangeLabel)}
-              title={`Preview entries for ${rangeLabel}`}
+              onClick={(e) => handleEmptyHalfPreviewClick(e, monthData, halfNum, rangeLabel, publishedUpload)}
+              title="Preview entries"
               aria-label="Preview newsletter entries"
             >
               <IconEye size={15} />
@@ -1665,7 +1656,7 @@ const Periods = () => {
               type="button"
               className="action-icon-btn download"
               onClick={(e) => handleEmptyHalfDownloadClick(e, monthData, halfNum, rangeLabel)}
-              title="Download"
+              title="Download Word (.docx)"
               disabled={isDownloading || isCreating}
               aria-label="Download newsletter docx"
             >
@@ -1676,41 +1667,208 @@ const Periods = () => {
               )}
             </button>
 
-            {/* View Chevron Link */}
-            <div
-              className="chevron-arrow"
-              onClick={() => handleEmptyHalfClick(monthData, halfNum, rangeLabel)}
-              title="Open period"
-              role="button"
-              tabIndex={0}
+            {/* Open Button */}
+            <button
+              type="button"
+              className="open-categories-pill"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleEmptyHalfClick(monthData, halfNum, rangeLabel);
+              }}
+              title="Open"
             >
               {isCreating ? (
-                <IconLoader2 size={16} className="animate-spin text-blue-600" />
+                <IconLoader2 size={13} className="animate-spin text-blue-600" />
               ) : (
-                <IconChevronRight size={18} />
+                <>
+                  <span>Open</span>
+                  <IconChevronRight size={13} strokeWidth={2.5} />
+                </>
               )}
-            </div>
+            </button>
           </div>
         </div>
       );
     }
   };
 
-  const activeYearForGrouping =
-    selectedFilterYear ||
-    (filterMode !== 'all' && filterMode && !isNaN(parseInt(filterMode, 10))
-      ? filterMode
-      : currentYearStr);
+  const activeYearForGrouping = selectedGridYear || selectedFilterYear || currentYearStr;
+  const gridYear = parseInt(activeYearForGrouping, 10) || curYr;
+  const gridYearStart = `${gridYear}-01-01`;
+  const gridYearEnd = `${gridYear}-12-31`;
 
+  // Static 12-month calendar grid: always generates all 12 months (Jan-Dec) for the selected calendar year
   const monthCardsList = groupPeriodsIntoMonthCards(
     periods,
-    filterMode,
-    activeYearForGrouping,
-    selectedFilterMonth,
-    yearSelectionType,
-    selectedFromYear,
-    selectedToYear
+    gridYearStart,
+    gridYearEnd
   );
+
+  const fromMonthIndex = parseInt(selectedFromMonth, 10) - 1;
+  const fromMonthName = MONTH_NAMES_ABBREV[fromMonthIndex] || 'Jan';
+  const fromDisplayValue = `${fromMonthName} ${selectedFromYear}`;
+
+  const toMonthIndex = parseInt(selectedToMonth, 10) - 1;
+  const toMonthName = MONTH_NAMES_ABBREV[toMonthIndex] || 'Dec';
+  const toDisplayValue = `${toMonthName} ${selectedToYear}`;
+
+  const renderMonthYearPickerPopup = (target) => {
+    const currentSelectedYear = target === 'FROM' ? parseInt(selectedFromYear, 10) : parseInt(selectedToYear, 10);
+    const currentSelectedMonth = target === 'FROM' ? parseInt(selectedFromMonth, 10) : parseInt(selectedToMonth, 10);
+
+    // Validation: For TO picker, only reflect years from selectedFromYear up to current year (newest first)
+    const selectableYearsForTarget = target === 'TO'
+      ? (() => {
+        const fromY = parseInt(selectedFromYear, 10) || curYr;
+        const list = [];
+        for (let y = curYr; y >= fromY; y--) {
+          list.push(y);
+        }
+        return list.length > 0 ? list : [curYr];
+      })()
+      : selectablePickerYears;
+
+    return (
+      <div
+        ref={pickerRef}
+        className="month-year-picker-popup"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: 'absolute',
+          top: 'calc(100% + 6px)',
+          left: target === 'TO' ? 'auto' : 0,
+          right: target === 'TO' ? 0 : 'auto',
+          width: '280px',
+          borderRadius: '8px',
+          boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.2), 0 8px 10px -6px rgba(0, 0, 0, 0.1)',
+          zIndex: 1000,
+          padding: '12px',
+          boxSizing: 'border-box',
+          textAlign: 'left',
+        }}
+      >
+        {pickerStep === 1 ? (
+          /* Step 1 - Years */
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div
+              style={{
+                fontSize: '11px',
+                fontWeight: '700',
+                color: 'var(--text-body, #64748b)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.04em',
+                marginBottom: '2px',
+              }}
+            >
+              Select Year
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: '8px',
+              }}
+            >
+              {selectableYearsForTarget.map((y) => {
+                const isSelected = currentSelectedYear === y;
+                return (
+                  <button
+                    key={y}
+                    type="button"
+                    className={`picker-cell-btn ${isSelected ? 'selected' : ''}`}
+                    onClick={() => {
+                      setPickerTempYear(y);
+                      setPickerStep(2);
+                    }}
+                  >
+                    {y}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          /* Step 2 - Months */
+          <div>
+            {/* Top row: "‹ Years" on left and year in centre */}
+            <div
+              className="picker-header-row"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: '10px',
+                paddingBottom: '8px',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setPickerStep(1)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  padding: '4px 6px',
+                  color: '#2563eb',
+                  fontSize: '12px',
+                  fontWeight: '600',
+                  cursor: 'pointer',
+                  borderRadius: '4px',
+                  outline: 'none',
+                }}
+              >
+                ‹ Years
+              </button>
+              <span style={{ fontSize: '14px', fontWeight: '700', color: 'var(--text-heading, #0f172a)' }}>
+                {pickerTempYear}
+              </span>
+              <span style={{ width: '48px' }} />
+            </div>
+
+            {/* Grid of 3 columns x 4 rows: Jan to Dec */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: '6px',
+              }}
+            >
+              {MONTH_NAMES_ABBREV.map((mName, idx) => {
+                const monthNum = idx + 1;
+                const isFuture = pickerTempYear > curYr;
+                const isEarlierThanFrom = (
+                  target === 'TO' &&
+                  pickerTempYear === parseInt(selectedFromYear, 10) &&
+                  monthNum < parseInt(selectedFromMonth, 10)
+                );
+                const isDisabled = isFuture || isEarlierThanFrom;
+                const isSelected = (currentSelectedYear === pickerTempYear && currentSelectedMonth === monthNum);
+
+                return (
+                  <button
+                    key={mName}
+                    type="button"
+                    disabled={isDisabled}
+                    className={`picker-cell-btn ${isSelected ? 'selected' : ''} ${isDisabled ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (isDisabled) return;
+                      if (target === 'FROM') {
+                        handleSelectFrom(pickerTempYear, monthNum);
+                      } else {
+                        handleSelectTo(pickerTempYear, monthNum);
+                      }
+                      setActivePicker(null);
+                    }}
+                  >
+                    {mName}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="periods-page">
@@ -1732,6 +1890,11 @@ const Periods = () => {
                 <IconBuilding size={14} />
                 Centre Head (CH) • {user.center || 'Center'}
               </span>
+            ) : isGhUser ? (
+              <span className="role-badge" style={{ backgroundColor: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '3px 10px', fontSize: '0.78rem', fontWeight: '700' }}>
+                <IconShield size={14} />
+                Group Head (GH) • {user.group || user.group_name || 'Group'}
+              </span>
             ) : (
               <>
                 <span>Department:</span>
@@ -1739,49 +1902,39 @@ const Periods = () => {
                   <IconUsersGroup size={13} />
                   {user.group || user.group_name || 'General'}
                 </span>
-
               </>
             )}
           </p>
         </div>
 
         {/* Live Overview Stats */}
-        <div className="periods-stats-strip">
+        {(isEditor || isChUser) && (
+          <div className="periods-stats-strip">
+            {isEditor && (
+              <div className="stat-pill">
+                <div className="stat-pill-icon blue" style={{ backgroundColor: '#eff6ff', color: '#2563eb' }}>
+                  <IconBuilding size={18} />
+                </div>
+                <div className="stat-pill-info">
+                  <span className="stat-pill-count">{allCenters.length}</span>
+                  <span className="stat-pill-label">Centers</span>
+                </div>
+              </div>
+            )}
 
-          {isEditor && (
-            <div className="stat-pill">
-              <div className="stat-pill-icon blue" style={{ backgroundColor: '#eff6ff', color: '#2563eb' }}>
-                <IconBuilding size={18} />
+            {isChUser && (
+              <div className="stat-pill">
+                <div className="stat-pill-icon blue" style={{ backgroundColor: '#eff6ff', color: '#2563eb' }}>
+                  <IconUsersGroup size={18} />
+                </div>
+                <div className="stat-pill-info">
+                  <span className="stat-pill-count">{centerGroups.length}</span>
+                  <span className="stat-pill-label">Departments</span>
+                </div>
               </div>
-              <div className="stat-pill-info">
-                <span className="stat-pill-count">{allCenters.length}</span>
-                <span className="stat-pill-label">Centers</span>
-              </div>
-            </div>
-          )}
-
-          {isChUser && (
-            <div className="stat-pill">
-              <div className="stat-pill-icon blue" style={{ backgroundColor: '#eff6ff', color: '#2563eb' }}>
-                <IconUsersGroup size={18} />
-              </div>
-              <div className="stat-pill-info">
-                <span className="stat-pill-count">{centerGroups.length}</span>
-                <span className="stat-pill-label">Departments</span>
-              </div>
-            </div>
-          )}
-
-          <div className="stat-pill">
-            <div className="stat-pill-icon emerald">
-              <IconCheck size={18} strokeWidth={2.5} />
-            </div>
-            <div className="stat-pill-info">
-              <span className="stat-pill-count">{stats.finalized}</span>
-              <span className="stat-pill-label">Finalized</span>
-            </div>
+            )}
           </div>
-        </div>
+        )}
       </div>
 
       {/* 1.4 Unified Filter Toolbar (For All Roles) */}
@@ -1801,10 +1954,10 @@ const Periods = () => {
                 onChange={(e) => handleSelectCenter(e.target.value)}
                 style={{ minWidth: '85px', maxWidth: '125px' }}
               >
-                <option value="all">🌐 All Centers ({allCenters.length})</option>
+                <option value="all">All Centers ({allCenters.length})</option>
                 {allCenters.map((cName) => (
                   <option key={cName} value={cName}>
-                    🏢 {cName}
+                    {cName}
                   </option>
                 ))}
               </select>
@@ -1815,7 +1968,7 @@ const Periods = () => {
           {(isEditor || isChUser) && (
             <div className={`filter-capsule ${selectedGroup !== 'all' ? 'active-filter' : ''}`}>
               <span className="filter-capsule-label">
-                <IconUsersGroup size={14} style={{ color: selectedGroup !== 'all' ? '#2563eb' : '#64748b' }} />
+                <IconUsersGroup size={14} style={{ color: selectedGroup !== 'all' ? '#1e40af' : '#64748b' }} />
                 Dept{isChUser ? ` (${user?.center || 'Center'})` : ''}
               </span>
               <select
@@ -1825,18 +1978,18 @@ const Periods = () => {
                   const grp = e.target.value;
                   setSelectedGroup(grp);
                   const targetCenter = isEditor ? selectedCenter : user?.center;
-                  fetchPeriods(filterMode, selectedFilterYear, selectedFilterMonth, grp, targetCenter, yearSelectionType, selectedFromYear, selectedToYear);
+                  fetchPeriods(filterMode, selectedFilterYear, selectedFilterMonth, grp, targetCenter, 'range', selectedFromYear, selectedToYear);
                   fetchAvailableYears(grp, targetCenter);
                   fetchAvailableCategories(grp, targetCenter);
                 }}
                 style={{ minWidth: '85px', maxWidth: '125px' }}
               >
                 <option value="all">
-                  📁 All Depts {centerGroups.length > 0 ? `(${centerGroups.length})` : ''}
+                  All Depts {centerGroups.length > 0 ? `(${centerGroups.length})` : ''}
                 </option>
                 {centerGroups.map((grp) => (
                   <option key={grp} value={grp}>
-                    📁 {grp}
+                    {grp}
                   </option>
                 ))}
               </select>
@@ -1849,7 +2002,7 @@ const Periods = () => {
             ref={categoryDropdownRef}
           >
             <span className="filter-capsule-label">
-              <IconFileText size={14} style={{ color: selectedFilterCategory !== 'all' ? '#2563eb' : '#64748b' }} />
+              <IconFileText size={14} style={{ color: selectedFilterCategory !== 'all' ? '#1e40af' : '#64748b' }} />
               Category
             </span>
             <button
@@ -1859,10 +2012,10 @@ const Periods = () => {
                 setCategoryDropdownOpen((prev) => !prev);
                 setCategorySearchQuery('');
               }}
-              title="Click to search & filter by category"
+              title="Filter by category"
             >
               <span className="filter-trigger-text">
-                {selectedFilterCategory === 'all' ? '📂 All Categories' : `🏷️ ${selectedFilterCategory}`}
+                {selectedFilterCategory === 'all' ? 'All Categories' : selectedFilterCategory}
               </span>
               <IconChevronDown size={13} className={`chevron-indicator ${categoryDropdownOpen ? 'rotated' : ''}`} />
             </button>
@@ -1903,7 +2056,7 @@ const Periods = () => {
                         setCategorySearchQuery('');
                       }}
                     >
-                      <span className="category-option-label">📂 All Categories</span>
+                      <span className="category-option-label">All Categories</span>
                       {selectedFilterCategory === 'all' && <IconCheck size={14} className="category-check-icon" />}
                     </div>
                   )}
@@ -1921,7 +2074,7 @@ const Periods = () => {
                           setCategorySearchQuery('');
                         }}
                       >
-                        <span className="category-option-label">🏷️ {cat.name}</span>
+                        <span className="category-option-label">{cat.name}</span>
                         {isSelected && <IconCheck size={14} className="category-check-icon" />}
                       </div>
                     );
@@ -1939,138 +2092,73 @@ const Periods = () => {
             )}
           </div>
 
-          {/* Year Range: From & To */}
-          <div className={`filter-capsule ${selectedFromYear !== currentYearStr || selectedToYear !== currentYearStr ? 'active-filter' : ''}`}>
-            <span className="filter-capsule-label">
-              <IconCalendarEvent size={14} style={{ color: selectedFromYear !== currentYearStr || selectedToYear !== currentYearStr ? '#2563eb' : '#64748b' }} />
-              Years
-            </span>
-            <select
-              className="filter-capsule-select"
-              value={selectedFromYear}
-              onChange={(e) => {
-                const newFrom = e.target.value;
-                setSelectedFromYear(newFrom);
-                let newTo = selectedToYear;
-                if (parseInt(newFrom, 10) > parseInt(selectedToYear, 10)) {
-                  newTo = newFrom;
-                  setSelectedToYear(newFrom);
-                }
-                const targetCenter = isEditor ? selectedCenter : user?.center;
-                setYearSelectionType('range');
-                setFilterMode('range');
-                fetchPeriods('range', '', selectedFilterMonth, selectedGroup, targetCenter, 'range', String(newFrom), String(newTo));
-              }}
-              style={{ minWidth: '48px' }}
-              title="From Year"
-            >
-              {allSelectableYears.map((yr) => (
-                <option key={yr} value={String(yr)}>
-                  {yr}
-                </option>
-              ))}
-            </select>
-
-            <span className="filter-range-separator">→</span>
-
-            <select
-              className="filter-capsule-select"
-              value={selectedToYear}
-              onChange={(e) => {
-                const newTo = e.target.value;
-                setSelectedToYear(newTo);
-                let newFrom = selectedFromYear;
-                if (parseInt(newTo, 10) < parseInt(selectedFromYear, 10)) {
-                  newFrom = newTo;
-                  setSelectedFromYear(newFrom);
-                }
-                const targetCenter = isEditor ? selectedCenter : user?.center;
-                setYearSelectionType('range');
-                setFilterMode('range');
-                fetchPeriods('range', '', selectedFilterMonth, selectedGroup, targetCenter, 'range', String(newFrom), String(newTo));
-              }}
-              style={{ minWidth: '48px' }}
-              title="To Year"
-            >
-              {toYearOptions.map((yr) => (
-                <option key={yr} value={String(yr)}>
-                  {yr}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Month Dropdown Filter */}
-          <div className={`filter-capsule ${selectedFilterMonth ? 'active-filter' : ''}`}>
-            <span className="filter-capsule-label">
-              <IconCalendar size={14} style={{ color: selectedFilterMonth ? '#2563eb' : '#64748b' }} />
-              Month
-            </span>
-            <select
-              className="filter-capsule-select"
-              value={selectedFilterMonth}
-              onChange={(e) => {
-                const val = e.target.value;
-                setSelectedFilterMonth(val);
-                if (!val) {
-                  setSelectedFilterHalf('');
-                }
-                const targetCenter = isEditor ? selectedCenter : user?.center;
-                fetchPeriods('range', '', val, selectedGroup, targetCenter, 'range', selectedFromYear, selectedToYear);
-              }}
-              style={{ minWidth: '82px' }}
-            >
-              <option value="">All Months</option>
-              <option value="1">January</option>
-              <option value="2">February</option>
-              <option value="3">March</option>
-              <option value="4">April</option>
-              <option value="5">May</option>
-              <option value="6">June</option>
-              <option value="7">July</option>
-              <option value="8">August</option>
-              <option value="9">September</option>
-              <option value="10">October</option>
-              <option value="11">November</option>
-              <option value="12">December</option>
-            </select>
-          </div>
-
-          {/* Half / Period Dropdown Filter */}
+          {/* Year & Month Range Filter Capsule: FROM [Field] → TO [Field] */}
           <div
-            className={`filter-capsule ${selectedFilterHalf ? 'active-filter' : ''}`}
-            style={{ opacity: selectedFilterMonth ? 1 : 0.6 }}
+            className={`filter-capsule filter-date-range-capsule ${selectedFromYear !== defaultFromYear || selectedToYear !== defaultToYear || selectedFromMonth !== defaultFromMonth || selectedToMonth !== defaultToMonth ? 'active-filter' : ''}`}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              height: '38px',
+              padding: '4px 10px',
+              borderRadius: '4px',
+              position: 'relative',
+            }}
           >
-            <span className="filter-capsule-label">
-              <IconClock size={14} style={{ color: selectedFilterHalf ? '#2563eb' : selectedFilterMonth ? '#64748b' : '#94a3b8' }} />
-              Half
+            <IconCalendar size={15} className="filter-calendar-icon" />
+
+            {/* FROM Section */}
+            <span className="filter-range-label">
+              FROM
             </span>
-            <select
-              className="filter-capsule-select"
-              value={selectedFilterHalf}
-              disabled={!selectedFilterMonth}
-              onChange={(e) => {
-                setSelectedFilterHalf(e.target.value);
-              }}
-              style={{ minWidth: '82px' }}
-              title={!selectedFilterMonth ? 'Select a month first to filter by half' : 'Select specific half period'}
-            >
-              <option value="">Both Halves</option>
-              <option value="1">1st Half (1–15)</option>
-              <option value="2">2nd Half (16–End)</option>
-            </select>
+            <div style={{ position: 'relative' }}>
+              <button
+                type="button"
+                className={`filter-date-btn ${activePicker === 'FROM' ? 'active' : ''}`}
+                data-picker-trigger="FROM"
+                onClick={() => handleTogglePicker('FROM')}
+                title="Select FROM date"
+              >
+                <span>{fromDisplayValue}</span>
+                <IconChevronDown size={13} className="filter-chevron-icon" />
+              </button>
+              {activePicker === 'FROM' && renderMonthYearPickerPopup('FROM')}
+            </div>
+
+            {/* Separator Arrow */}
+            <span className="filter-arrow-sep">
+              →
+            </span>
+
+            {/* TO Section */}
+            <span className="filter-range-label">
+              TO
+            </span>
+            <div style={{ position: 'relative' }}>
+              <button
+                type="button"
+                className={`filter-date-btn ${activePicker === 'TO' ? 'active' : ''}`}
+                data-picker-trigger="TO"
+                onClick={() => handleTogglePicker('TO')}
+                title="Select TO date"
+              >
+                <span>{toDisplayValue}</span>
+                <IconChevronDown size={13} className="filter-chevron-icon" />
+              </button>
+              {activePicker === 'TO' && renderMonthYearPickerPopup('TO')}
+            </div>
           </div>
         </div>
 
         {/* Right: Actions (Reset & Download DOCX) */}
         <div className="unified-filter-actions">
           {/* Reset Filter Button */}
-          {(selectedCenter !== (isEditor ? 'all' : user?.center || 'all') || selectedGroup !== 'all' || selectedFilterCategory !== 'all' || selectedFromYear !== currentYearStr || selectedToYear !== currentYearStr || selectedFilterMonth || selectedFilterHalf || filterMode !== 'range') && (
+          {(selectedCenter !== (isEditor ? 'all' : user?.center || 'all') || selectedGroup !== 'all' || selectedFilterCategory !== 'all' || selectedFromYear !== defaultFromYear || selectedToYear !== defaultToYear || selectedFromMonth !== defaultFromMonth || selectedToMonth !== defaultToMonth) && (
             <button
               type="button"
               className="filter-clear-btn"
               onClick={handleResetAllFilters}
-              title="Reset all filters to defaults"
+              title="Reset filters"
             >
               <IconRotateClockwise size={13} />
               <span>Reset</span>
@@ -2086,68 +2174,27 @@ const Periods = () => {
               const grp = (!isEditor && !isChUser && userDept) ? userDept : (selectedGroup || 'all');
               const ctr = isEditor ? selectedCenter : (user?.center || 'all');
               const cat = selectedFilterCategory !== 'all' ? selectedFilterCategory : null;
-              const mo = selectedFilterMonth ? parseInt(selectedFilterMonth, 10) : null;
 
-              if (yearSelectionType === 'all' || filterMode === 'all') {
-                executeDownloadCombinedDocx({
-                  center: ctr,
-                  group_name: grp,
-                  category: cat,
-                  all_years: true,
-                  month: mo,
-                });
-              } else {
-                const minY = Math.min(parseInt(selectedFromYear, 10), parseInt(selectedToYear, 10));
-                const maxY = Math.max(parseInt(selectedFromYear, 10), parseInt(selectedToYear, 10));
+              const sPad = String(selectedFromMonth).padStart(2, '0');
+              const ePad = String(selectedToMonth).padStart(2, '0');
+              const lastDay = new Date(parseInt(selectedToYear, 10), parseInt(selectedToMonth, 10), 0).getDate();
+              const sDate = `${selectedFromYear}-${sPad}-01`;
+              const eDate = `${selectedToYear}-${ePad}-${String(lastDay).padStart(2, '0')}`;
 
-                if (minY === maxY && mo && selectedFilterHalf) {
-                  const padMo = String(mo).padStart(2, '0');
-                  if (selectedFilterHalf === '1') {
-                    const sDate = `${minY}-${padMo}-01`;
-                    const eDate = `${minY}-${padMo}-15`;
-                    executeDownloadCombinedDocx({
-                      center: ctr,
-                      group_name: grp,
-                      category: cat,
-                      start_date: sDate,
-                      end_date: eDate,
-                    });
-                  } else if (selectedFilterHalf === '2') {
-                    const lastDay = new Date(minY, mo, 0).getDate();
-                    const sDate = `${minY}-${padMo}-16`;
-                    const eDate = `${minY}-${padMo}-${String(lastDay).padStart(2, '0')}`;
-                    executeDownloadCombinedDocx({
-                      center: ctr,
-                      group_name: grp,
-                      category: cat,
-                      start_date: sDate,
-                      end_date: eDate,
-                    });
-                  }
-                } else {
-                  executeDownloadCombinedDocx({
-                    center: ctr,
-                    group_name: grp,
-                    category: cat,
-                    from_year: minY,
-                    to_year: maxY,
-                    month: mo,
-                  });
-                }
-              }
+              executeDownloadCombinedDocx({
+                center: ctr,
+                group_name: grp,
+                category: cat,
+                start_date: sDate,
+                end_date: eDate,
+              });
             }}
-            title={
-              selectedFilterCategory !== 'all'
-                ? `Download newsletter (.docx) for category: ${selectedFilterCategory}`
-                : (!isEditor && !isChUser)
-                  ? `Download newsletter (.docx) for ${user?.group || user?.group_name || 'Department'}`
-                  : `Download newsletter (.docx) based on active filters`
-            }
+            title="Download Word (.docx)"
           >
             {downloadingCombined ? (
               <>
                 <IconLoader2 size={15} className="animate-spin" />
-                <span>Downloading...</span>
+                <span>Preparing download...</span>
               </>
             ) : (
               <>
@@ -2329,23 +2376,14 @@ const Periods = () => {
           <span className="quick-year-label">Select Year:</span>
 
           {topThreeYears.map((yr) => {
-            const isSelected =
-              filterMode !== 'all' &&
-              selectedFromYear === String(yr) &&
-              selectedToYear === String(yr);
+            const isSelected = selectedFilterYear === String(yr);
             return (
               <button
                 key={yr}
                 type="button"
                 className={`year-tab-btn ${isSelected ? 'active' : ''}`}
                 onClick={() => {
-                  setYearSelectionType('range');
-                  setSelectedFromYear(String(yr));
-                  setSelectedToYear(String(yr));
-                  setSelectedFilterMonth('');
-                  setSelectedFilterHalf('');
-                  setFilterMode('range');
-                  fetchPeriods('range', '', '', selectedGroup, isEditor ? selectedCenter : user?.center, 'range', String(yr), String(yr));
+                  setSelectedFilterYear(String(yr));
                 }}
               >
                 <span>{yr}</span>
@@ -2356,22 +2394,12 @@ const Periods = () => {
           {/* More Years Dropdown Selector */}
           <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
             <select
-              className={`year-tab-btn ${moreYearsList.includes(parseInt(selectedFromYear, 10)) && selectedFromYear === selectedToYear && filterMode !== 'all' ? 'active' : ''}`}
-              value={
-                moreYearsList.includes(parseInt(selectedFromYear, 10)) && selectedFromYear === selectedToYear && filterMode !== 'all'
-                  ? String(selectedFromYear)
-                  : ''
-              }
+              className={`year-tab-btn ${moreYearsList.includes(parseInt(selectedFilterYear, 10)) ? 'active' : ''}`}
+              value={moreYearsList.includes(parseInt(selectedFilterYear, 10)) ? String(selectedFilterYear) : ''}
               onChange={(e) => {
                 const val = e.target.value;
                 if (!val) return;
-                setYearSelectionType('range');
-                setSelectedFromYear(val);
-                setSelectedToYear(val);
-                setSelectedFilterMonth('');
-                setSelectedFilterHalf('');
-                setFilterMode('range');
-                fetchPeriods('range', '', '', selectedGroup, isEditor ? selectedCenter : user?.center, 'range', val, val);
+                setSelectedFilterYear(String(val));
               }}
               style={{
                 cursor: 'pointer',
@@ -2384,8 +2412,8 @@ const Periods = () => {
               }}
             >
               <option value="" disabled style={{ backgroundColor: '#ffffff', color: '#64748b' }}>
-                {moreYearsList.includes(parseInt(selectedFromYear, 10)) && selectedFromYear === selectedToYear && filterMode !== 'all'
-                  ? `Year: ${selectedFromYear}`
+                {moreYearsList.includes(parseInt(selectedFilterYear, 10))
+                  ? `Year: ${selectedFilterYear}`
                   : 'More Years...'}
               </option>
               {moreYearsList.map((yr) => (
@@ -2397,23 +2425,52 @@ const Periods = () => {
           </div>
         </div>
 
-        {/* Central Upload PDF Button (Editor Only) */}
-        {isEditor && (
-          <button
-            type="button"
-            className="editor-calendar-portal-btn"
-            onClick={() => {
-              setCalendarSelectedYear(selectedFilterYear || currentYearStr);
-              const moNum = selectedFilterMonth ? parseInt(selectedFilterMonth, 10) - 1 : new Date().getMonth();
-              setSelectedCalendarMonthIndex(moNum >= 0 && moNum <= 11 ? moNum : new Date().getMonth());
-              setShowPublicationCalendarModal(true);
-            }}
-            title="Upload and manage published newsletter PDFs"
-          >
-            <IconUpload size={15} strokeWidth={2.4} />
-            <span>Upload PDF</span>
-          </button>
-        )}
+        {/* Central View Published Newsletters Button */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          {!isEditor && (
+            <button
+              type="button"
+              className="editor-calendar-portal-btn"
+              onClick={() => {
+                setCalendarSelectedYear(selectedFilterYear || currentYearStr);
+                setShowPublishedNewslettersModal(true);
+              }}
+              title="View Published Issues"
+            >
+              <IconFileText size={15} strokeWidth={2.4} />
+              <span>Published Issues</span>
+            </button>
+          )}
+
+          {isEditor && (
+            <button
+              type="button"
+              onClick={() => {
+                setCalendarSelectedYear(selectedFilterYear || currentYearStr);
+                const moNum = selectedFilterMonth ? parseInt(selectedFilterMonth, 10) - 1 : new Date().getMonth();
+                setSelectedCalendarMonthIndex(moNum >= 0 && moNum <= 11 ? moNum : new Date().getMonth());
+                setShowPublicationCalendarModal(true);
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '6px 12px',
+                borderRadius: '8px',
+                border: '1px solid #cbd5e1',
+                backgroundColor: '#ffffff',
+                color: '#334155',
+                fontSize: '0.8rem',
+                fontWeight: '600',
+                cursor: 'pointer',
+              }}
+              title="Editor Upload Timetable"
+            >
+              <IconUpload size={14} />
+              <span>Upload PDF</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 3. Main Content: Month Cards Grid */}
@@ -2470,7 +2527,7 @@ const Periods = () => {
               acc[yr].push(monthCard);
               return acc;
             }, {});
-            const sortedYearsList = Object.keys(monthsByYear).sort((a, b) => b - a);
+            const sortedYearsList = Object.keys(monthsByYear).sort((a, b) => a - b);
 
             return sortedYearsList.map((yr) => (
               <div key={yr}>
@@ -2514,9 +2571,9 @@ const Periods = () => {
                         </div>
 
                         <div className="month-card-body">
-                          {(!selectedFilterHalf || selectedFilterHalf === '1') && renderHalfRow(monthData, 1)}
-                          {!selectedFilterHalf && <div className="row-separator" />}
-                          {(!selectedFilterHalf || selectedFilterHalf === '2') && renderHalfRow(monthData, 2)}
+                          {monthData.h1Overlaps && renderHalfRow(monthData, 1)}
+                          {monthData.h1Overlaps && monthData.h2Overlaps && <div className="row-separator" />}
+                          {monthData.h2Overlaps && renderHalfRow(monthData, 2)}
                         </div>
                       </div>
                     );
@@ -2541,9 +2598,9 @@ const Periods = () => {
                 </div>
 
                 <div className="month-card-body">
-                  {(!selectedFilterHalf || selectedFilterHalf === '1') && renderHalfRow(monthData, 1)}
-                  {!selectedFilterHalf && <div className="row-separator" />}
-                  {(!selectedFilterHalf || selectedFilterHalf === '2') && renderHalfRow(monthData, 2)}
+                  {monthData.h1Overlaps && renderHalfRow(monthData, 1)}
+                  {monthData.h1Overlaps && monthData.h2Overlaps && <div className="row-separator" />}
+                  {monthData.h2Overlaps && renderHalfRow(monthData, 2)}
                 </div>
               </div>
             );
@@ -2564,7 +2621,7 @@ const Periods = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 9999,
+            zIndex: 10005,
             padding: '20px',
           }}
         >
@@ -2738,7 +2795,7 @@ const Periods = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 9999,
+            zIndex: 10005,
             padding: '20px',
           }}
         >
@@ -2976,7 +3033,7 @@ const Periods = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 9999,
+            zIndex: 10005,
             padding: '20px',
           }}
         >
@@ -3056,7 +3113,7 @@ const Periods = () => {
             </div>
 
             {/* Modal Body */}
-            <div style={{ padding: '22px' }}>
+            <div style={{ padding: '20px 22px' }}>
               <div
                 style={{
                   background: '#f8fafc',
@@ -3064,47 +3121,26 @@ const Periods = () => {
                   borderRadius: '10px',
                   padding: '12px 14px',
                   marginBottom: '14px',
+                  textAlign: 'center',
                 }}
               >
-                <span
-                  style={{
-                    fontSize: '0.72rem',
-                    fontWeight: '700',
-                    color: '#64748b',
-                    textTransform: 'uppercase',
-                  }}
-                >
-                  Period Target
-                </span>
-                <h4 style={{ margin: '4px 0 0 0', color: '#0f172a', fontSize: '0.94rem' }}>
+                <h4 style={{ margin: 0, color: '#0f172a', fontSize: '0.96rem', fontWeight: '700' }}>
                   {finalizeModalPeriod.title}
                 </h4>
               </div>
 
               <p
                 style={{
-                  margin: '0 0 8px 0',
-                  fontSize: '0.88rem',
-                  color: '#334155',
-                  lineHeight: '1.45',
-                }}
-              >
-                Are you sure you want to finalize this newsletter edition?
-              </p>
-              {/* <p
-                style={{
                   margin: 0,
-                  fontSize: '0.82rem',
+                  fontSize: '0.86rem',
+                  color: '#475569',
+                  textAlign: 'center',
+                  fontWeight: '500',
                   lineHeight: '1.4',
-                  backgroundColor: '#fffbeb',
-                  border: '1px solid #fef3c7',
-                  padding: '8px 10px',
-                  borderRadius: '8px',
-                  color: '#92400e',
                 }}
               >
-                ⚠️ Once finalized, entries will be permanently locked in <strong>View-Only</strong> mode for all users.
-              </p> */}
+                <strong>Note:</strong> Once finalized, entries will be closed for editing and cannot be modified.
+              </p>
             </div>
 
             {/* Modal Footer */}
@@ -3187,7 +3223,7 @@ const Periods = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 9999,
+            zIndex: 10005,
             padding: '20px',
           }}
         >
@@ -3362,6 +3398,361 @@ const Periods = () => {
 
 
 
+      {/* Published Newsletters Modal (Clean Table matching CMTI design) */}
+      {showPublishedNewslettersModal && (() => {
+        const totalPublishedIssues = calendarMonthsData.reduce(
+          (acc, m) => acc + (m.h1.upload ? 1 : 0) + (m.h2.upload ? 1 : 0),
+          0
+        );
+
+        return (
+          <div
+            className="modal-backdrop"
+            onClick={() => setShowPublishedNewslettersModal(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(15, 23, 42, 0.6)',
+              backdropFilter: 'blur(4px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 9999,
+              padding: '16px',
+            }}
+          >
+            <div
+              className="published-newsletters-modal"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                borderRadius: '16px',
+                width: '100%',
+                maxWidth: '700px',
+                maxHeight: '92vh',
+                boxShadow: '0 20px 40px -10px rgba(15, 23, 42, 0.25)',
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+              }}
+            >
+              {/* Header */}
+              <div
+                className="published-newsletters-header"
+                style={{
+                  padding: '14px 22px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <div
+                    style={{
+                      width: '36px',
+                      height: '36px',
+                      borderRadius: '8px',
+                      backgroundColor: '#eff6ff',
+                      color: '#2563eb',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <IconFileText size={20} />
+                  </div>
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: '800', color: '#0f172a', letterSpacing: '-0.01em' }}>
+                      Published Issues
+                    </h3>
+                    <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                      Official CMTI newsletter editions
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  {/* Year selector pills + More Dropdown */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '2px',
+                      backgroundColor: '#ffffff',
+                      padding: '3px',
+                      borderRadius: '8px',
+                      border: '1px solid #cbd5e1',
+                    }}
+                  >
+                    {topThreeYears.map((yr) => (
+                      <button
+                        key={yr}
+                        type="button"
+                        onClick={() => setCalendarSelectedYear(String(yr))}
+                        style={{
+                          padding: '3px 10px',
+                          borderRadius: '6px',
+                          border: 'none',
+                          fontSize: '0.78rem',
+                          fontWeight: String(calendarSelectedYear) === String(yr) ? '700' : '500',
+                          backgroundColor: String(calendarSelectedYear) === String(yr) ? '#2563eb' : 'transparent',
+                          color: String(calendarSelectedYear) === String(yr) ? '#ffffff' : '#64748b',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease',
+                        }}
+                      >
+                        {yr}
+                      </button>
+                    ))}
+
+                    <select
+                      value={moreYearsList.includes(parseInt(calendarSelectedYear, 10)) ? String(calendarSelectedYear) : ''}
+                      onChange={(e) => {
+                        if (e.target.value) setCalendarSelectedYear(String(e.target.value));
+                      }}
+                      style={{
+                        padding: '3px 6px',
+                        borderRadius: '6px',
+                        border: 'none',
+                        fontSize: '0.78rem',
+                        fontWeight: '600',
+                        cursor: 'pointer',
+                        outline: 'none',
+                        backgroundColor: moreYearsList.includes(parseInt(calendarSelectedYear, 10)) ? '#eff6ff' : 'transparent',
+                        color: moreYearsList.includes(parseInt(calendarSelectedYear, 10)) ? '#2563eb' : '#64748b',
+                      }}
+                    >
+                      <option value="" disabled style={{ color: '#94a3b8', backgroundColor: '#ffffff' }}>
+                        {moreYearsList.includes(parseInt(calendarSelectedYear, 10)) ? `${calendarSelectedYear}` : 'More...'}
+                      </option>
+                      {moreYearsList.map((yr) => (
+                        <option key={yr} value={yr} style={{ color: '#1e293b', backgroundColor: '#ffffff' }}>
+                          {yr}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowPublishedNewslettersModal(false)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      cursor: 'pointer',
+                      color: '#94a3b8',
+                      padding: '4px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                    title="Close"
+                  >
+                    <IconX size={20} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Table Header */}
+              <div
+                className="published-newsletters-subheader"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '130px 1fr 1fr',
+                  padding: '10px 22px',
+                }}
+              >
+                <div style={{ fontSize: '0.74rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  MONTH
+                </div>
+                <div style={{ fontSize: '0.74rem', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  <strong style={{ color: 'var(--text-heading, #475569)', fontWeight: '800' }}>ISSUE 1</strong>{' '}
+                  <span style={{ fontSize: '0.72rem', textTransform: 'none', fontWeight: '500', color: '#94a3b8' }}>1st – 15th</span>
+                </div>
+                <div style={{ fontSize: '0.74rem', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  <strong style={{ color: 'var(--text-heading, #475569)', fontWeight: '800' }}>ISSUE 2</strong>{' '}
+                  <span style={{ fontSize: '0.72rem', textTransform: 'none', fontWeight: '500', color: '#94a3b8' }}>16th – end</span>
+                </div>
+              </div>
+
+              {/* Table Body (12 Month Rows) */}
+              <div
+                className="published-newsletters-body"
+                style={{ padding: '0 22px', overflowY: 'auto', flex: 1, maxHeight: '68vh' }}
+              >
+                {calendarMonthsData.map((m) => {
+                  const hasUpload = m.h1.upload || m.h2.upload;
+
+                  return (
+                    <div
+                      key={m.index}
+                      className="published-newsletters-row"
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '130px 1fr 1fr',
+                        alignItems: 'center',
+                        padding: '8px 0',
+                      }}
+                    >
+                      {/* Month Column */}
+                      <div
+                        style={{
+                          fontSize: '0.9rem',
+                          fontWeight: hasUpload ? '700' : '600',
+                          color: hasUpload ? '#0f172a' : '#94a3b8',
+                        }}
+                      >
+                        {m.fullName}
+                      </div>
+
+                      {/* Issue 1 Column */}
+                      <div>
+                        {m.h1.upload ? (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPublishedPdfModal({
+                                  ...m.h1.upload,
+                                  rangeLabel: `${m.fullName} 01 – 15, ${calendarSelectedYear}`,
+                                });
+                              }}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '4px 12px',
+                                borderRadius: '6px',
+                                backgroundColor: '#eff6ff',
+                                color: '#2563eb',
+                                border: '1px solid #bfdbfe',
+                                fontSize: '0.78rem',
+                                fontWeight: '600',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <IconEye size={13} />
+                              <span>View</span>
+                            </button>
+                            <a
+                              href={m.h1.upload.file_url}
+                              download={m.h1.upload.file_name || `${m.fullName}_Issue1.pdf`}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: '26px',
+                                height: '26px',
+                                borderRadius: '6px',
+                                backgroundColor: '#ffffff',
+                                color: '#475569',
+                                border: '1px solid #cbd5e1',
+                                textDecoration: 'none',
+                              }}
+                              title="Download PDF"
+                            >
+                              <IconDownload size={13} />
+                            </a>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: '0.82rem', color: '#94a3b8', fontWeight: '500' }}>
+                            Not published
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Issue 2 Column */}
+                      <div>
+                        {m.h2.upload ? (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPublishedPdfModal({
+                                  ...m.h2.upload,
+                                  rangeLabel: `${m.fullName} 16 – ${m.lastDay}, ${calendarSelectedYear}`,
+                                });
+                              }}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '4px 12px',
+                                borderRadius: '6px',
+                                backgroundColor: '#eff6ff',
+                                color: '#2563eb',
+                                border: '1px solid #bfdbfe',
+                                fontSize: '0.78rem',
+                                fontWeight: '600',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <IconEye size={13} />
+                              <span>View</span>
+                            </button>
+                            <a
+                              href={m.h2.upload.file_url}
+                              download={m.h2.upload.file_name || `${m.fullName}_Issue2.pdf`}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: '26px',
+                                height: '26px',
+                                borderRadius: '6px',
+                                backgroundColor: '#ffffff',
+                                color: '#475569',
+                                border: '1px solid #cbd5e1',
+                                textDecoration: 'none',
+                              }}
+                              title="Download PDF"
+                            >
+                              <IconDownload size={13} />
+                            </a>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: '0.82rem', color: '#94a3b8', fontWeight: '500' }}>
+                            Not published
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Footer */}
+              <div
+                className="published-newsletters-footer"
+                style={{
+                  padding: '12px 22px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span style={{ fontSize: '0.82rem', color: '#64748b', fontWeight: '500' }}>
+                  {totalPublishedIssues} of 24 issues published in {calendarSelectedYear}
+                </span>
+                <button
+                  type="button"
+                  className="published-newsletters-close-btn"
+                  onClick={() => setShowPublishedNewslettersModal(false)}
+                  style={{
+                    padding: '6px 20px',
+                    borderRadius: '8px',
+                    fontSize: '0.84rem',
+                    fontWeight: '600',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* 4.5. Master-Detail 12-Month Publication Calendar / Timetable Modal (Editor Only) */}
       {showPublicationCalendarModal && (() => {
         const currentSelectedMonth = calendarMonthsData[selectedCalendarMonthIndex] || calendarMonthsData[0];
@@ -3433,10 +3824,10 @@ const Periods = () => {
                   </div>
                   <div>
                     <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#0f172a', fontWeight: '800', letterSpacing: '-0.01em' }}>
-                      Newsletter Timetable &amp; Calendar
+                      Upload Official Newsletter PDF
                     </h3>
                     <span style={{ fontSize: '0.8rem', color: '#64748b' }}>
-                      Manage and upload monthly editions.
+                      {isEditor ? 'Select a month and upload the official published newsletter PDF.' : 'Browse and view published official newsletter editions.'}
                     </span>
                   </div>
                 </div>
@@ -3581,7 +3972,7 @@ const Periods = () => {
                                   alignItems: 'center',
                                   justifyContent: 'center',
                                 }}
-                                title="Both H1 and H2 uploaded"
+                                title="Both Issue 1 and Issue 2 uploaded"
                               >
                                 <IconCheck size={11} strokeWidth={3} />
                               </span>
@@ -3598,21 +3989,21 @@ const Periods = () => {
                             ) : null}
                           </div>
 
-                          {/* 2 Sub-lines for H1 and H2 */}
+                          {/* 2 Sub-lines for Issue 1 and Issue 2 */}
                           <div className="calendar-month-tile-body">
-                            {/* H1 line */}
+                            {/* Issue 1 line */}
                             <div className="calendar-status-line">
                               <span className={`calendar-status-dot ${m.h1.upload ? 'green' : 'gray'}`} />
                               <span style={{ color: m.h1.upload ? '#059669' : '#94a3b8', fontWeight: m.h1.upload ? '700' : '500' }}>
-                                {m.h1.upload ? '✓ H1' : 'H1 · Empty'}
+                                {m.h1.upload ? '✓ Issue 1' : 'Issue 1 · Empty'}
                               </span>
                             </div>
 
-                            {/* H2 line */}
+                            {/* Issue 2 line */}
                             <div className="calendar-status-line">
                               <span className={`calendar-status-dot ${m.h2.upload ? 'green' : 'gray'}`} />
                               <span style={{ color: m.h2.upload ? '#059669' : '#94a3b8', fontWeight: m.h2.upload ? '700' : '500' }}>
-                                {m.h2.upload ? '✓ H2' : 'H2 · Empty'}
+                                {m.h2.upload ? '✓ Issue 2' : 'Issue 2 · Empty'}
                               </span>
                             </div>
                           </div>
@@ -3654,7 +4045,7 @@ const Periods = () => {
 
                     <div className="calendar-detail-section-header">
                       <div className="calendar-detail-section-title">
-                        <span className="calendar-slot-badge">H1</span>
+                        <span className="calendar-slot-badge">Issue 1</span>
                         <span className="calendar-slot-date-label">
                           {currentSelectedMonth.name} 01 – 15, {currentSelectedMonth.year}
                         </span>
@@ -3743,7 +4134,7 @@ const Periods = () => {
                               {currentSelectedMonth.h1.upload.title || currentSelectedMonth.h1.upload.file_name}
                             </div>
                             <div className="calendar-doc-meta">
-                              <span>Official Published Edition • {currentSelectedMonth.name} 01–15</span>
+                              <span>Issue 1 • {currentSelectedMonth.name} 01–15</span>
                             </div>
                           </div>
                         </div>
@@ -3769,54 +4160,58 @@ const Periods = () => {
                             <IconFileText size={14} />
                             <span>View PDF</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => document.getElementById('h1-direct-file-input')?.click()}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '5px',
-                              padding: '6px 12px',
-                              borderRadius: '8px',
-                              border: '1px solid #cbd5e1',
-                              backgroundColor: '#ffffff',
-                              color: '#334155',
-                              fontSize: '0.8rem',
-                              fontWeight: '600',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <IconUpload size={14} />
-                            <span>Replace</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletePdfModal({
-                              isOpen: true,
-                              uploadId: currentSelectedMonth.h1.upload.id,
-                              title: currentSelectedMonth.h1.upload.title || currentSelectedMonth.h1.upload.file_name,
-                              isDeleting: false,
-                            })}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '5px',
-                              padding: '6px 12px',
-                              borderRadius: '8px',
-                              border: '1px solid #fecdd3',
-                              backgroundColor: '#fff1f2',
-                              color: '#e11d48',
-                              fontSize: '0.8rem',
-                              fontWeight: '600',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <IconTrash size={14} />
-                            <span>Delete</span>
-                          </button>
+                          {isEditor && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => document.getElementById('h1-direct-file-input')?.click()}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '6px 12px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #cbd5e1',
+                                  backgroundColor: '#ffffff',
+                                  color: '#334155',
+                                  fontSize: '0.8rem',
+                                  fontWeight: '600',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <IconUpload size={14} />
+                                <span>Replace</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletePdfModal({
+                                  isOpen: true,
+                                  uploadId: currentSelectedMonth.h1.upload.id,
+                                  title: currentSelectedMonth.h1.upload.title || currentSelectedMonth.h1.upload.file_name,
+                                  isDeleting: false,
+                                })}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '6px 12px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #fecdd3',
+                                  backgroundColor: '#fff1f2',
+                                  color: '#e11d48',
+                                  fontSize: '0.8rem',
+                                  fontWeight: '600',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <IconTrash size={14} />
+                                <span>Delete</span>
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
-                    ) : (
+                    ) : isEditor ? (
                       <div
                         className={`calendar-dropzone-box ${dragOverSlotKey === `${currentSelectedMonth.h1.startDate}_${currentSelectedMonth.h1.endDate}` ? 'dragover' : ''}`}
                         onDragOver={(e) => {
@@ -3854,11 +4249,15 @@ const Periods = () => {
                           <IconUpload size={18} strokeWidth={2.2} />
                         </div>
                         <span style={{ fontSize: '0.88rem', fontWeight: '700', color: '#1e293b' }}>
-                          + Drag &amp; drop or Browse PDF
+                          Upload PDF
                         </span>
                         <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>
-                          Click to upload PDF edition for {currentSelectedMonth.name} 01 – 15
+                          Click to choose or drag a PDF file
                         </span>
+                      </div>
+                    ) : (
+                      <div style={{ padding: '24px', textAlign: 'center', color: '#94a3b8', fontSize: '0.84rem', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1' }}>
+                        No official newsletter PDF published for this period yet.
                       </div>
                     )}
                   </div>
@@ -3886,7 +4285,7 @@ const Periods = () => {
 
                     <div className="calendar-detail-section-header">
                       <div className="calendar-detail-section-title">
-                        <span className="calendar-slot-badge">H2</span>
+                        <span className="calendar-slot-badge">Issue 2</span>
                         <span className="calendar-slot-date-label">
                           {currentSelectedMonth.name} 16 – {currentSelectedMonth.lastDay}, {currentSelectedMonth.year}
                         </span>
@@ -3975,7 +4374,7 @@ const Periods = () => {
                               {currentSelectedMonth.h2.upload.title || currentSelectedMonth.h2.upload.file_name}
                             </div>
                             <div className="calendar-doc-meta">
-                              <span>Official Published Edition • {currentSelectedMonth.name} 16–{currentSelectedMonth.lastDay}</span>
+                              <span>Issue 2 • {currentSelectedMonth.name} 16–{currentSelectedMonth.lastDay}</span>
                             </div>
                           </div>
                         </div>
@@ -4001,54 +4400,58 @@ const Periods = () => {
                             <IconFileText size={14} />
                             <span>View PDF</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => document.getElementById('h2-direct-file-input')?.click()}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '5px',
-                              padding: '6px 12px',
-                              borderRadius: '8px',
-                              border: '1px solid #cbd5e1',
-                              backgroundColor: '#ffffff',
-                              color: '#334155',
-                              fontSize: '0.8rem',
-                              fontWeight: '600',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <IconUpload size={14} />
-                            <span>Replace</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletePdfModal({
-                              isOpen: true,
-                              uploadId: currentSelectedMonth.h2.upload.id,
-                              title: currentSelectedMonth.h2.upload.title || currentSelectedMonth.h2.upload.file_name,
-                              isDeleting: false,
-                            })}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '5px',
-                              padding: '6px 12px',
-                              borderRadius: '8px',
-                              border: '1px solid #fecdd3',
-                              backgroundColor: '#fff1f2',
-                              color: '#e11d48',
-                              fontSize: '0.8rem',
-                              fontWeight: '600',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <IconTrash size={14} />
-                            <span>Delete</span>
-                          </button>
+                          {isEditor && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => document.getElementById('h2-direct-file-input')?.click()}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '6px 12px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #cbd5e1',
+                                  backgroundColor: '#ffffff',
+                                  color: '#334155',
+                                  fontSize: '0.8rem',
+                                  fontWeight: '600',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <IconUpload size={14} />
+                                <span>Replace</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletePdfModal({
+                                  isOpen: true,
+                                  uploadId: currentSelectedMonth.h2.upload.id,
+                                  title: currentSelectedMonth.h2.upload.title || currentSelectedMonth.h2.upload.file_name,
+                                  isDeleting: false,
+                                })}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '6px 12px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #fecdd3',
+                                  backgroundColor: '#fff1f2',
+                                  color: '#e11d48',
+                                  fontSize: '0.8rem',
+                                  fontWeight: '600',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <IconTrash size={14} />
+                                <span>Delete</span>
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
-                    ) : (
+                    ) : isEditor ? (
                       <div
                         className={`calendar-dropzone-box ${dragOverSlotKey === `${currentSelectedMonth.h2.startDate}_${currentSelectedMonth.h2.endDate}` ? 'dragover' : ''}`}
                         onDragOver={(e) => {
@@ -4086,11 +4489,15 @@ const Periods = () => {
                           <IconUpload size={18} strokeWidth={2.2} />
                         </div>
                         <span style={{ fontSize: '0.88rem', fontWeight: '700', color: '#1e293b' }}>
-                          + Drag &amp; drop or Browse PDF
+                          Upload PDF
                         </span>
                         <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>
-                          Click to upload PDF edition for {currentSelectedMonth.name} 16 – {currentSelectedMonth.lastDay}
+                          Click to choose or drag a PDF file
                         </span>
+                      </div>
+                    ) : (
+                      <div style={{ padding: '24px', textAlign: 'center', color: '#94a3b8', fontSize: '0.84rem', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1' }}>
+                        No official newsletter PDF published for this period yet.
                       </div>
                     )}
                   </div>
@@ -4105,8 +4512,6 @@ const Periods = () => {
                   backgroundColor: '#ffffff',
                   display: 'flex',
                   alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
                   gap: '12px',
                 }}
               >
@@ -4120,35 +4525,9 @@ const Periods = () => {
                     }}
                   />
                   <span>
-                    Year <strong>{calendarSelectedYear}</strong>: <strong>{totalYearUploads} of 24</strong> bi-monthly editions published
+                    Year <strong>{calendarSelectedYear}</strong>: <strong>{totalYearUploads} of 24</strong> issues published
                   </span>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => setShowPublicationCalendarModal(false)}
-                  style={{
-                    padding: '7px 22px',
-                    borderRadius: '8px',
-                    border: '1px solid #cbd5e1',
-                    backgroundColor: '#ffffff',
-                    color: '#334155',
-                    fontSize: '0.84rem',
-                    fontWeight: '600',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease',
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = '#f8fafc';
-                    e.currentTarget.style.borderColor = '#94a3b8';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = '#ffffff';
-                    e.currentTarget.style.borderColor = '#cbd5e1';
-                  }}
-                >
-                  Close
-                </button>
               </div>
             </div>
           </div>
@@ -4168,7 +4547,7 @@ const Periods = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 9999,
+            zIndex: 10005,
             padding: '20px',
           }}
         >
@@ -4310,298 +4689,231 @@ const Periods = () => {
       )}
 
       {/* Period Newsletter Data Preview Modal (Option A) */}
-      {showPeriodPreviewModal && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setShowPeriodPreviewModal(false)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.75)',
-            backdropFilter: 'blur(5px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            padding: '20px',
-          }}
-        >
+      {showPeriodPreviewModal && (() => {
+        const isSideBySide = !isEditor && compareMode && !!previewPeriodMeta?.publishedUpload;
+        return (
           <div
-            className="modal-card"
-            onClick={(e) => e.stopPropagation()}
+            className="modal-backdrop"
+            onClick={() => setShowPeriodPreviewModal(false)}
             style={{
-              width: '100%',
-              maxWidth: '920px',
-              maxHeight: '90vh',
-              backgroundColor: '#f8fafc',
-              borderRadius: '16px',
-              border: '1px solid #cbd5e1',
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(15, 23, 42, 0.75)',
+              backdropFilter: 'blur(5px)',
               display: 'flex',
-              flexDirection: 'column',
-              overflow: 'hidden',
-              padding: 0,
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 9999,
+              padding: '10px',
             }}
           >
-            {/* Modal Header */}
             <div
+              className="modal-card"
+              onClick={(e) => e.stopPropagation()}
               style={{
-                padding: '18px 24px',
-                backgroundColor: '#ffffff',
-                borderBottom: '1px solid #e2e8f0',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: '12px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <div
-                  style={{
-                    width: '38px',
-                    height: '38px',
-                    borderRadius: '10px',
-                    backgroundColor: '#eff6ff',
-                    color: '#2563eb',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    border: '1px solid #bfdbfe',
-                  }}
-                >
-                  <IconEye size={20} />
-                </div>
-                <div>
-                  <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '800', color: '#0f172a' }}>
-                    Newsletter Preview — {previewPeriodMeta?.rangeLabel}
-                  </h3>
-                  <div style={{ margin: '2px 0 0 0', fontSize: '0.8rem', color: '#64748b' }}>
-                    {isEditor
-                      ? 'Review formatted submissions across all centres before publishing or download'
-                      : (isChUser || isGhUser)
-                        ? 'Review all submitted department entries for this edition'
-                        : 'Review all submitted entries for this newsletter period'}
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                {/* Download DOCX shortcut button */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    if (previewPeriodMeta) {
-                      if (previewPeriodMeta.periodsInHalf.length > 0) {
-                        handleHalfDownloadClick(
-                          e,
-                          previewPeriodMeta.periodsInHalf,
-                          previewPeriodMeta.rangeLabel,
-                          previewPeriodMeta.monthData,
-                          previewPeriodMeta.halfNum
-                        );
-                      } else {
-                        handleEmptyHalfDownloadClick(
-                          e,
-                          previewPeriodMeta.monthData,
-                          previewPeriodMeta.halfNum,
-                          previewPeriodMeta.rangeLabel
-                        );
-                      }
-                    }
-                  }}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '8px 14px',
-                    borderRadius: '8px',
-                    backgroundColor: '#059669',
-                    color: '#ffffff',
-                    border: 'none',
-                    fontSize: '0.82rem',
-                    fontWeight: '600',
-                    cursor: 'pointer',
-                    boxShadow: '0 2px 4px rgba(5,150,105,0.2)',
-                  }}
-                  title="Download newsletter document (.docx)"
-                >
-                  <IconDownload size={15} />
-                  <span>Download DOCX</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowPeriodPreviewModal(false)}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: '#94a3b8',
-                    cursor: 'pointer',
-                    padding: '6px',
-                    borderRadius: '6px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                  title="Close preview"
-                >
-                  <IconX size={20} />
-                </button>
-              </div>
-            </div>
-
-            {/* Filter Bar (Only shown when multiple centres or contributors exist) */}
-            <div
-              style={{
-                padding: '12px 24px',
-                backgroundColor: '#ffffff',
-                borderBottom: '1px solid #e2e8f0',
+                width: isSideBySide ? '98vw' : '100%',
+                maxWidth: isSideBySide ? '1700px' : '960px',
+                height: isSideBySide ? '95vh' : '92vh',
+                maxHeight: isSideBySide ? '95vh' : '92vh',
+                backgroundColor: '#f8fafc',
+                borderRadius: '12px',
+                border: '1px solid #cbd5e1',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '8px',
+                overflow: 'hidden',
+                padding: 0,
+                boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
+                transition: 'max-width 0.2s ease',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span
-                  style={{
-                    fontSize: '0.78rem',
-                    fontWeight: '700',
-                    color: '#475569',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.04em',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                  }}
-                >
-                  <IconFilter size={14} style={{ color: '#2563eb' }} />
-                  <span>{isEditor ? 'Filter by Centre:' : ((isChUser || isGhUser || isAdmin) ? 'Filter by Contributor:' : 'Submissions:')}</span>
-                </span>
-                <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                  {isEditor
-                    ? `${previewCenters.length} centre${previewCenters.length === 1 ? '' : 's'} contributed to this edition`
-                    : (isChUser || isGhUser || isAdmin)
-                      ? `${previewContributors.length} contributor${previewContributors.length === 1 ? '' : 's'}`
-                      : `${previewEntries.length} entries for ${previewPeriodMeta?.rangeLabel}`}
-                </span>
-              </div>
+              {/* Modal Header: Clean, minimal single line */}
+              <div
+                style={{
+                  padding: '10px 18px',
+                  backgroundColor: '#ffffff',
+                  borderBottom: '1px solid #e2e8f0',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  flexShrink: 0,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <IconEye size={18} style={{ color: '#2563eb' }} />
+                  <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: '800', color: '#0f172a' }}>
+                    Preview — {previewPeriodMeta?.rangeLabel}
+                  </h3>
 
-              {isEditor ? (
-                /* Editor Centre Pills */
-                loadingPreviewData ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 0', color: '#64748b', fontSize: '0.84rem' }}>
-                    <IconLoader2 size={16} className="animate-spin text-blue-600" />
-                    <span>Loading centres...</span>
-                  </div>
-                ) : previewCenters.length === 0 ? (
-                  <div style={{ fontSize: '0.84rem', color: '#64748b', padding: '4px 0' }}>
-                    No centres have contributed entries yet for this period.
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', maxHeight: '80px', overflowY: 'auto', padding: '2px 0' }}>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedCenterFilter('all')}
-                      style={{
-                        padding: '5px 12px',
-                        borderRadius: '20px',
-                        fontSize: '0.8rem',
-                        fontWeight: '600',
-                        border: selectedCenterFilter === 'all' || !selectedCenterFilter ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
-                        backgroundColor: selectedCenterFilter === 'all' || !selectedCenterFilter ? '#eff6ff' : '#ffffff',
-                        color: selectedCenterFilter === 'all' || !selectedCenterFilter ? '#1d4ed8' : '#334155',
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                      }}
-                    >
-                      <IconBuilding size={14} />
-                      <span>All Centres</span>
-                      <span style={{ padding: '1px 6px', borderRadius: '10px', backgroundColor: '#bfdbfe', color: '#1e40af', fontSize: '0.72rem', fontWeight: '700' }}>
-                        {previewEntries.length}
-                      </span>
-                    </button>
-                    {previewCenters.map(({ name, count }) => {
-                      const isSel = selectedCenterFilter.trim().toLowerCase() === name.trim().toLowerCase();
-                      return (
-                        <button
-                          key={name}
-                          type="button"
-                          onClick={() => setSelectedCenterFilter(name)}
+                  {/* Compare Toggle Button or Not-Published Status (Hidden for Editor) */}
+                  {!isEditor && (
+                    previewPeriodMeta?.publishedUpload ? (
+                      <div
+                        onClick={() => setCompareMode(!compareMode)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '4px 12px 4px 8px',
+                          borderRadius: '20px',
+                          backgroundColor: compareMode ? '#eff6ff' : '#ffffff',
+                          border: compareMode ? '1.5px solid #2563eb' : '1.5px solid #cbd5e1',
+                          cursor: 'pointer',
+                          userSelect: 'none',
+                          boxShadow: compareMode ? '0 2px 6px rgba(37,99,235,0.2)' : '0 1px 3px rgba(0,0,0,0.05)',
+                          transition: 'all 0.2s ease',
+                        }}
+                        title={compareMode ? "Switch back to submissions view only" : "Compare side-by-side with official published PDF"}
+                      >
+                        {/* Modern iOS-style toggle track */}
+                        <div
                           style={{
-                            padding: '5px 12px',
-                            borderRadius: '20px',
-                            fontSize: '0.8rem',
-                            fontWeight: '600',
-                            border: isSel ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
-                            backgroundColor: isSel ? '#eff6ff' : '#ffffff',
-                            color: isSel ? '#1d4ed8' : '#334155',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
+                            width: '32px',
+                            height: '18px',
+                            borderRadius: '10px',
+                            backgroundColor: compareMode ? '#2563eb' : '#cbd5e1',
+                            position: 'relative',
+                            transition: 'background-color 0.2s ease',
+                            flexShrink: 0,
                           }}
                         >
-                          <span>{name}</span>
-                          <span style={{ padding: '1px 6px', borderRadius: '10px', backgroundColor: isSel ? '#bfdbfe' : '#f1f5f9', color: isSel ? '#1e40af' : '#64748b', fontSize: '0.72rem', fontWeight: '700' }}>
-                            {count}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )
-              ) : (
-                /* Contributor Pills for GH / CH / Admin */
-                (isChUser || isGhUser || isAdmin) && (
-                  loadingPreviewData ? (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 0', color: '#64748b', fontSize: '0.84rem' }}>
-                      <IconLoader2 size={16} className="animate-spin text-blue-600" />
-                      <span>Loading contributors...</span>
-                    </div>
-                  ) : previewContributors.length === 0 ? (
-                    <div style={{ fontSize: '0.84rem', color: '#64748b', padding: '4px 0' }}>
-                      No members have contributed entries yet for this period.
-                    </div>
-                  ) : (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', maxHeight: '80px', overflowY: 'auto', padding: '2px 0' }}>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedContributorId('all')}
+                          <div
+                            style={{
+                              width: '14px',
+                              height: '14px',
+                              borderRadius: '50%',
+                              backgroundColor: '#ffffff',
+                              position: 'absolute',
+                              top: '2px',
+                              left: compareMode ? '16px' : '2px',
+                              transition: 'left 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+                              boxShadow: '0 1px 2px rgba(0,0,0,0.25)',
+                            }}
+                          />
+                        </div>
+
+                        <span style={{ fontSize: '0.8rem', fontWeight: '700', color: compareMode ? '#1d4ed8' : '#334155' }}>
+                          Compare with Official PDF
+                        </span>
+                      </div>
+                    ) : (
+                      <div
                         style={{
-                          padding: '5px 12px',
-                          borderRadius: '20px',
-                          fontSize: '0.8rem',
-                          fontWeight: '600',
-                          border: selectedContributorId === 'all' || !selectedContributorId ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
-                          backgroundColor: selectedContributorId === 'all' || !selectedContributorId ? '#eff6ff' : '#ffffff',
-                          color: selectedContributorId === 'all' || !selectedContributorId ? '#1d4ed8' : '#334155',
-                          cursor: 'pointer',
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: '6px',
+                          padding: '4px 10px',
+                          borderRadius: '16px',
+                          backgroundColor: '#f1f5f9',
+                          border: '1px solid #e2e8f0',
+                          color: '#94a3b8',
+                          fontSize: '0.75rem',
+                          fontWeight: '600',
+                        }}
+                        title="Official newsletter PDF has not been uploaded yet for this period"
+                      >
+                        <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#cbd5e1' }} />
+                        <span>PDF Not Published Yet</span>
+                      </div>
+                    )
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowPeriodPreviewModal(false)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#64748b',
+                      cursor: 'pointer',
+                      padding: '6px',
+                      borderRadius: '6px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                    title="Close preview"
+                  >
+                    <IconX size={20} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Filter Bar: Only shown when multiple contributors or multiple centres exist */}
+              {((isEditor && previewCenters.length > 1) || (!isEditor && (isChUser || isGhUser || isAdmin) && previewContributors.length > 1)) && (
+                <div
+                  style={{
+                    padding: '6px 18px',
+                    backgroundColor: '#f8fafc',
+                    borderBottom: '1px solid #e2e8f0',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: '0.72rem',
+                      fontWeight: '700',
+                      color: '#475569',
+                      textTransform: 'uppercase',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                    }}
+                  >
+                    <IconFilter size={12} style={{ color: '#2563eb' }} />
+                    <span>{isEditor ? 'Filter by Centre:' : 'Filter by Contributor:'}</span>
+                  </span>
+
+                  {isEditor ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCenterFilter('all')}
+                        style={{
+                          padding: '3px 10px',
+                          borderRadius: '16px',
+                          fontSize: '0.75rem',
+                          fontWeight: '600',
+                          border: selectedCenterFilter === 'all' || !selectedCenterFilter ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                          backgroundColor: selectedCenterFilter === 'all' || !selectedCenterFilter ? '#eff6ff' : '#ffffff',
+                          color: selectedCenterFilter === 'all' || !selectedCenterFilter ? '#1d4ed8' : '#334155',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
                         }}
                       >
-                        <IconUsersGroup size={14} />
-                        <span>All Contributions</span>
-                        <span style={{ padding: '1px 6px', borderRadius: '10px', backgroundColor: '#bfdbfe', color: '#1e40af', fontSize: '0.72rem', fontWeight: '700' }}>
+                        <span>All</span>
+                        <span
+                          style={{
+                            padding: '0 5px',
+                            borderRadius: '8px',
+                            backgroundColor: selectedCenterFilter === 'all' || !selectedCenterFilter ? '#bfdbfe' : '#f1f5f9',
+                            color: selectedCenterFilter === 'all' || !selectedCenterFilter ? '#1e40af' : '#64748b',
+                            fontSize: '0.68rem',
+                            fontWeight: '700',
+                          }}
+                        >
                           {previewEntries.length}
                         </span>
                       </button>
-                      {previewContributors.map((c) => {
-                        const isSel = String(selectedContributorId) === String(c.id);
-                        const isUserGh = (c.role || '').toLowerCase().includes('gh');
+                      {previewCenters.map(({ name, count }) => {
+                        const isSel = selectedCenterFilter.trim().toLowerCase() === name.trim().toLowerCase();
                         return (
                           <button
-                            key={c.id}
+                            key={name}
                             type="button"
-                            onClick={() => setSelectedContributorId(c.id)}
+                            onClick={() => setSelectedCenterFilter(name)}
                             style={{
-                              padding: '5px 12px',
-                              borderRadius: '20px',
-                              fontSize: '0.8rem',
+                              padding: '3px 10px',
+                              borderRadius: '16px',
+                              fontSize: '0.75rem',
                               fontWeight: '600',
                               border: isSel ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
                               backgroundColor: isSel ? '#eff6ff' : '#ffffff',
@@ -4609,318 +4921,416 @@ const Periods = () => {
                               cursor: 'pointer',
                               display: 'inline-flex',
                               alignItems: 'center',
-                              gap: '6px',
+                              gap: '4px',
                             }}
                           >
-                            <IconUser size={14} />
+                            <span>{name}</span>
+                            <span style={{ padding: '0 5px', borderRadius: '8px', backgroundColor: isSel ? '#bfdbfe' : '#f1f5f9', color: isSel ? '#1e40af' : '#64748b', fontSize: '0.68rem', fontWeight: '700' }}>
+                              {count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedContributorId('all')}
+                        style={{
+                          padding: '3px 10px',
+                          borderRadius: '16px',
+                          fontSize: '0.75rem',
+                          fontWeight: '600',
+                          border: selectedContributorId === 'all' || !selectedContributorId ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                          backgroundColor: selectedContributorId === 'all' || !selectedContributorId ? '#eff6ff' : '#ffffff',
+                          color: selectedContributorId === 'all' || !selectedContributorId ? '#1d4ed8' : '#334155',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                        }}
+                      >
+                        <span>All</span>
+                        <span style={{ padding: '0 5px', borderRadius: '8px', backgroundColor: '#bfdbfe', color: '#1e40af', fontSize: '0.68rem', fontWeight: '700' }}>
+                          {previewEntries.length}
+                        </span>
+                      </button>
+                      {previewContributors.map((c) => {
+                        const isSel = String(selectedContributorId) === String(c.id);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setSelectedContributorId(c.id)}
+                            style={{
+                              padding: '3px 10px',
+                              borderRadius: '16px',
+                              fontSize: '0.75rem',
+                              fontWeight: '600',
+                              border: isSel ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                              backgroundColor: isSel ? '#eff6ff' : '#ffffff',
+                              color: isSel ? '#1d4ed8' : '#334155',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                            }}
+                          >
                             <span>{c.name}</span>
-                            {isUserGh && (
-                              <span style={{ padding: '1px 5px', borderRadius: '4px', backgroundColor: '#fef3c7', color: '#92400e', fontSize: '0.68rem', fontWeight: '800', border: '1px solid #fde68a' }}>
-                                GH
-                              </span>
-                            )}
-                            <span style={{ padding: '1px 6px', borderRadius: '10px', backgroundColor: isSel ? '#bfdbfe' : '#f1f5f9', color: isSel ? '#1e40af' : '#64748b', fontSize: '0.72rem', fontWeight: '700' }}>
+                            <span style={{ padding: '0 5px', borderRadius: '8px', backgroundColor: isSel ? '#bfdbfe' : '#f1f5f9', color: isSel ? '#1e40af' : '#64748b', fontSize: '0.68rem', fontWeight: '700' }}>
                               {c.entry_count}
                             </span>
                           </button>
                         );
                       })}
-                    </div>
-                  )
-                )
+                    </>
+                  )}
+                </div>
               )}
-            </div>
 
-            {/* Document Paper Body */}
-            <div
-              style={{
-                flex: 1,
-                overflowY: 'auto',
-                backgroundColor: '#cbd5e1',
-                padding: '24px 16px',
-              }}
-            >
-              {loadingPreviewData ? (
+              {/* Modal Body: Single paper by default, Side-by-Side when Compare toggled ON */}
+              <div
+                style={{
+                  flex: 1,
+                  overflow: isSideBySide ? 'hidden' : 'auto',
+                  backgroundColor: '#cbd5e1',
+                  padding: isSideBySide ? '10px' : '24px 16px',
+                  display: isSideBySide ? 'grid' : 'block',
+                  gridTemplateColumns: isSideBySide ? '1fr 1fr' : 'none',
+                  gap: '10px',
+                  height: '100%',
+                }}
+              >
+                {/* Left Panel: Team Submissions */}
                 <div
                   style={{
-                    backgroundColor: '#ffffff',
-                    borderRadius: '8px',
-                    padding: '60px 24px',
-                    textAlign: 'center',
-                    maxWidth: '780px',
-                    margin: '0 auto',
                     display: 'flex',
                     flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '12px',
-                    color: '#64748b',
-                  }}
-                >
-                  <IconLoader2 size={32} className="animate-spin text-blue-600" />
-                  <span style={{ fontSize: '0.9rem', fontWeight: '600' }}>Loading newsletter preview...</span>
-                </div>
-              ) : (
-                <div
-                  style={{
+                    height: isSideBySide ? '100%' : 'auto',
                     backgroundColor: '#ffffff',
-                    maxWidth: '780px',
-                    margin: '0 auto',
-                    borderRadius: '6px',
-                    boxShadow: '0 4px 16px rgba(0,0,0,0.12)',
-                    padding: '36px 44px',
-                    fontFamily: 'Calibri, Inter, sans-serif',
-                    minHeight: '400px',
+                    borderRadius: '8px',
+                    overflow: 'hidden',
+                    border: '1px solid #cbd5e1',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
+                    maxWidth: isSideBySide ? 'none' : '820px',
+                    margin: isSideBySide ? '0' : '0 auto',
                   }}
                 >
-                  {/* Document Header */}
-                  <div
-                    style={{
-                      borderBottom: '2px solid #0f172a',
-                      paddingBottom: '12px',
-                      marginBottom: '24px',
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      justifyContent: 'space-between',
-                      flexWrap: 'wrap',
-                      gap: '8px',
-                    }}
-                  >
-                    <div>
-                      <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: '800', color: '#0f172a', lineHeight: '1.3' }}>
-                        CMTI Newsletter & Publication Entries
-                      </h2>
-                      <div style={{ fontSize: '0.82rem', color: '#475569', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span>Period: <strong>{previewPeriodMeta?.rangeLabel}</strong></span>
-                        <span>•</span>
-                        <span>Year: <strong>{previewPeriodMeta?.monthData?.year || currentYearStr}</strong></span>
-                      </div>
-                    </div>
-
-                    <div style={{ textAlign: 'right' }}>
-                      <span
-                        style={{
-                          fontSize: '0.76rem',
-                          fontWeight: '700',
-                          padding: '3px 8px',
-                          borderRadius: '6px',
-                          backgroundColor: '#eff6ff',
-                          color: '#1d4ed8',
-                          border: '1px solid #bfdbfe',
-                        }}
-                      >
-                        {isEditor
-                          ? `Centre: ${selectedCenterFilter === 'all' || !selectedCenterFilter ? 'All Centres' : selectedCenterFilter}`
-                          : `Filter: ${selectedContributorId === 'all' || !selectedContributorId ? 'All Entries' : (previewContributors.find((c) => String(c.id) === String(selectedContributorId))?.name || 'Contributor')}`}
+                  {/* Panel Header when comparing side-by-side */}
+                  {isSideBySide && (
+                    <div
+                      style={{
+                        padding: '8px 14px',
+                        backgroundColor: '#f8fafc',
+                        borderBottom: '1px solid #e2e8f0',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span style={{ fontWeight: '700', fontSize: '0.82rem', color: '#1e293b', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <IconFileText size={15} style={{ color: '#2563eb' }} />
+                        <span>Team Submissions ({previewEntries.length} entries)</span>
                       </span>
                     </div>
-                  </div>
+                  )}
 
-                  {/* Render Entries Grouped by Category */}
-                  {(() => {
-                    const activeEntries = isEditor
-                      ? (selectedCenterFilter && selectedCenterFilter !== 'all'
-                        ? previewEntries.filter(
-                          (e) =>
-                            (e.center || previewContributors.find((c) => c.id === e.created_by)?.center || 'Main')
-                              .trim()
-                              .toLowerCase() === selectedCenterFilter.trim().toLowerCase()
-                        )
-                        : previewEntries)
-                      : ((selectedContributorId && selectedContributorId !== 'all')
-                        ? previewEntries.filter((e) => String(e.created_by) === String(selectedContributorId))
-                        : previewEntries);
-
-                    if (activeEntries.length === 0) {
-                      return (
-                        <div style={{ textAlign: 'center', padding: '40px 0', color: '#64748b' }}>
-                          <IconFileText size={36} style={{ color: '#94a3b8', margin: '0 auto 10px auto' }} />
-                          <h4 style={{ margin: 0, color: '#334155' }}>No entries found</h4>
-                          <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem' }}>
-                            No entries have been submitted for {previewPeriodMeta?.rangeLabel} yet.
-                          </p>
-                        </div>
-                      );
-                    }
-
-                    // Collect distinct category IDs present in activeEntries
-                    const categoryMap = new Map();
-                    previewCategories.forEach((cat) => {
-                      categoryMap.set(cat.id, cat);
-                    });
-
-                    // Ensure every category ID in activeEntries is represented
-                    activeEntries.forEach((entry) => {
-                      if (!categoryMap.has(entry.category_id)) {
-                        categoryMap.set(entry.category_id, {
-                          id: entry.category_id,
-                          name: `Category ${entry.category_id}`,
-                        });
-                      }
-                    });
-
-                    let globalEntryIndex = 1;
-                    return Array.from(categoryMap.values()).map((cat) => {
-                      const catEntries = activeEntries.filter((e) => e.category_id === cat.id);
-                      if (catEntries.length === 0) return null;
-
-                      return (
-                        <div key={cat.id} style={{ marginBottom: '28px' }}>
-                          {/* Category Header Bar */}
-                          <div
-                            style={{
-                              backgroundColor: '#f8fafc',
-                              borderLeft: '4px solid #2563eb',
-                              padding: '6px 12px',
-                              marginBottom: '16px',
-                              borderRadius: '0 6px 6px 0',
-                            }}
-                          >
-                            <h3 style={{ margin: 0, fontSize: '1.02rem', fontWeight: '700', color: '#1e293b' }}>
-                              {cat.name}
-                            </h3>
+                  {/* Scrollable Submissions Content */}
+                  <div
+                    style={{
+                      flex: 1,
+                      overflowY: 'auto',
+                      padding: isSideBySide ? '20px 24px' : '32px 40px',
+                      backgroundColor: '#ffffff',
+                      fontFamily: 'Calibri, Inter, sans-serif',
+                    }}
+                  >
+                    {loadingPreviewData ? (
+                      <div style={{ textAlign: 'center', padding: '60px 24px', color: '#64748b' }}>
+                        <IconLoader2 size={32} className="animate-spin text-blue-600" style={{ margin: '0 auto 12px auto' }} />
+                        <span style={{ fontSize: '0.9rem', fontWeight: '600' }}>Loading newsletter preview...</span>
+                      </div>
+                    ) : (
+                      <>
+                        {/* Document Header */}
+                        <div
+                          style={{
+                            borderBottom: '2px solid #0f172a',
+                            paddingBottom: '10px',
+                            marginBottom: '20px',
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            justifyContent: 'space-between',
+                            flexWrap: 'wrap',
+                            gap: '6px',
+                          }}
+                        >
+                          <div>
+                            <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800', color: '#0f172a' }}>
+                              CMTI Newsletter Submissions
+                            </h2>
+                            <div style={{ fontSize: '0.78rem', color: '#475569', marginTop: '2px' }}>
+                              Period: <strong>{previewPeriodMeta?.rangeLabel}</strong> • Year: <strong>{previewPeriodMeta?.monthData?.year || currentYearStr}</strong>
+                            </div>
                           </div>
+                        </div>
 
-                          {/* Entries in Category */}
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                            {catEntries.map((entry) => {
-                              const itemNumber = globalEntryIndex++;
-                              const entryCenter = (
-                                entry.center ||
-                                previewContributors.find((c) => c.id === entry.created_by)?.center ||
-                                ''
-                              ).trim();
-                              return (
-                                <div key={entry.id} style={{ paddingLeft: '8px' }}>
-                                  {/* Title & Metadata Badges */}
-                                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' }}>
-                                    <h4 style={{ margin: 0, fontSize: '0.98rem', fontWeight: '700', color: '#0f172a' }}>
-                                      {itemNumber}. {entry.title}
-                                    </h4>
-                                    {entryCenter && (
-                                      <span
-                                        style={{
-                                          fontSize: '0.74rem',
-                                          color: '#047857',
-                                          backgroundColor: '#ecfdf5',
-                                          border: '1px solid #a7f3d0',
-                                          padding: '2px 8px',
-                                          borderRadius: '6px',
-                                          fontWeight: '700',
-                                        }}
-                                      >
-                                        🏛️ {entryCenter}
-                                      </span>
-                                    )}
-                                    {entry.group_name && (
-                                      <span
-                                        style={{
-                                          fontSize: '0.74rem',
-                                          color: '#1d4ed8',
-                                          backgroundColor: '#eff6ff',
-                                          border: '1px solid #bfdbfe',
-                                          padding: '2px 8px',
-                                          borderRadius: '6px',
-                                          fontWeight: '700',
-                                        }}
-                                      >
-                                        🏢 {entry.group_name}
-                                      </span>
-                                    )}
-                                    <span
-                                      style={{
-                                        fontSize: '0.74rem',
-                                        color: '#2563eb',
-                                        backgroundColor: '#eff6ff',
-                                        padding: '2px 8px',
-                                        borderRadius: '6px',
-                                        fontWeight: '600',
-                                      }}
-                                    >
-                                      👤 {entry.created_by_name || previewContributors.find((c) => c.id === entry.created_by)?.name || 'Contributor'}
-                                    </span>
-                                  </div>
+                        {/* Render Entries Grouped by Category */}
+                        {(() => {
+                          const activeEntries = isEditor
+                            ? (selectedCenterFilter && selectedCenterFilter !== 'all'
+                              ? previewEntries.filter(
+                                (e) =>
+                                  (e.center || previewContributors.find((c) => c.id === e.created_by)?.center || 'Main')
+                                    .trim()
+                                    .toLowerCase() === selectedCenterFilter.trim().toLowerCase()
+                              )
+                              : previewEntries)
+                            : ((selectedContributorId && selectedContributorId !== 'all')
+                              ? previewEntries.filter((e) => String(e.created_by) === String(selectedContributorId))
+                              : previewEntries);
 
-                                  {/* Description */}
-                                  {entry.description && (
-                                    <p
-                                      style={{
-                                        margin: '10px 0 0 0',
-                                        fontSize: '0.9rem',
-                                        lineHeight: '1.6',
-                                        color: '#334155',
-                                        whiteSpace: 'pre-wrap',
-                                        fontFamily: 'inherit',
-                                      }}
-                                    >
-                                      {entry.description}
-                                    </p>
-                                  )}
+                          if (activeEntries.length === 0) {
+                            return (
+                              <div style={{ textAlign: 'center', padding: '40px 0', color: '#64748b' }}>
+                                <IconFileText size={36} style={{ color: '#94a3b8', margin: '0 auto 10px auto' }} />
+                                <h4 style={{ margin: 0, color: '#334155' }}>No entries found</h4>
+                                <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem' }}>
+                                  No entries have been submitted for {previewPeriodMeta?.rangeLabel} yet.
+                                </p>
+                              </div>
+                            );
+                          }
 
-                                  {/* Photos Grid */}
-                                  {entry.photos && entry.photos.length > 0 && (
-                                    <div
-                                      style={{
-                                        display: 'grid',
-                                        gridTemplateColumns:
-                                          entry.photos.length === 1
-                                            ? '1fr'
-                                            : entry.photos.length === 2
-                                              ? 'repeat(2, 1fr)'
-                                              : 'repeat(auto-fit, minmax(220px, 1fr))',
-                                        gap: '12px',
-                                        marginTop: '14px',
-                                      }}
-                                    >
-                                      {entry.photos.map((photo, pIdx) => {
-                                        const photoUrl = getPhotoUrl(photo);
-                                        return (
-                                          <div
-                                            key={photo.id || pIdx}
-                                            style={{
-                                              cursor: 'pointer',
-                                              borderRadius: '8px',
-                                              overflow: 'hidden',
-                                              border: '1px solid #cbd5e1',
-                                              boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
-                                              backgroundColor: '#ffffff',
-                                              padding: '8px',
-                                              transition: 'transform 0.15s ease, box-shadow 0.15s ease',
-                                            }}
-                                            onClick={() => setPreviewPhoto({ url: photoUrl, name: photo.file_name || 'Photo Preview', raw: photo })}
-                                            title="Click to view full size on big screen"
-                                          >
-                                            <img
-                                              src={photoUrl}
-                                              alt="Entry Photo"
-                                              onError={(e) => handleImgError(e, photo)}
-                                              style={{
-                                                maxWidth: '100%',
-                                                maxHeight: '380px',
-                                                objectFit: 'contain',
-                                                borderRadius: '4px',
-                                                display: 'block',
-                                                margin: '0 auto',
-                                              }}
-                                            />
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
+                          // Collect distinct category IDs present in activeEntries
+                          const categoryMap = new Map();
+                          previewCategories.forEach((cat) => {
+                            categoryMap.set(cat.id, cat);
+                          });
+
+                          // Ensure every category ID in activeEntries is represented
+                          activeEntries.forEach((entry) => {
+                            if (!categoryMap.has(entry.category_id)) {
+                              categoryMap.set(entry.category_id, {
+                                id: entry.category_id,
+                                name: `Category ${entry.category_id}`,
+                              });
+                            }
+                          });
+
+                          let globalEntryIndex = 1;
+                          return Array.from(categoryMap.values()).map((cat) => {
+                            const catEntries = activeEntries.filter((e) => e.category_id === cat.id);
+                            if (catEntries.length === 0) return null;
+
+                            return (
+                              <div key={cat.id} style={{ marginBottom: '28px' }}>
+                                {/* Category Header Bar */}
+                                <div
+                                  style={{
+                                    backgroundColor: '#f8fafc',
+                                    borderLeft: '4px solid #2563eb',
+                                    padding: '6px 12px',
+                                    marginBottom: '16px',
+                                    borderRadius: '0 6px 6px 0',
+                                  }}
+                                >
+                                  <h3 style={{ margin: 0, fontSize: '1.02rem', fontWeight: '700', color: '#1e293b' }}>
+                                    {cat.name}
+                                  </h3>
                                 </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    });
-                  })()}
+
+                                {/* Entries in Category */}
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                                  {catEntries.map((entry) => {
+                                    const itemNumber = globalEntryIndex++;
+                                    const entryCenter = (
+                                      entry.center ||
+                                      previewContributors.find((c) => c.id === entry.created_by)?.center ||
+                                      ''
+                                    ).trim();
+                                    return (
+                                      <div key={entry.id} style={{ paddingLeft: '8px' }}>
+                                        {/* Title & Metadata Badges */}
+                                        <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' }}>
+                                          <h4 style={{ margin: 0, fontSize: '0.98rem', fontWeight: '700', color: '#0f172a' }}>
+                                            {itemNumber}. {entry.title}
+                                          </h4>
+                                          {entryCenter && (
+                                            <span
+                                              style={{
+                                                fontSize: '0.74rem',
+                                                color: '#047857',
+                                                backgroundColor: '#ecfdf5',
+                                                border: '1px solid #a7f3d0',
+                                                padding: '2px 8px',
+                                                borderRadius: '6px',
+                                                fontWeight: '700',
+                                              }}
+                                            >
+                                              🏛️ {entryCenter}
+                                            </span>
+                                          )}
+                                          {entry.group_name && (
+                                            <span
+                                              style={{
+                                                fontSize: '0.74rem',
+                                                color: '#1d4ed8',
+                                                backgroundColor: '#eff6ff',
+                                                border: '1px solid #bfdbfe',
+                                                padding: '2px 8px',
+                                                borderRadius: '6px',
+                                                fontWeight: '700',
+                                              }}
+                                            >
+                                              🏢 {entry.group_name}
+                                            </span>
+                                          )}
+                                          <span
+                                            style={{
+                                              fontSize: '0.74rem',
+                                              color: '#2563eb',
+                                              backgroundColor: '#eff6ff',
+                                              padding: '2px 8px',
+                                              borderRadius: '6px',
+                                              fontWeight: '600',
+                                            }}
+                                          >
+                                            👤 {entry.created_by_name || previewContributors.find((c) => c.id === entry.created_by)?.name || 'Contributor'}
+                                          </span>
+                                        </div>
+
+                                        {/* Description */}
+                                        {entry.description && (
+                                          <p
+                                            style={{
+                                              margin: '10px 0 0 0',
+                                              fontSize: '0.9rem',
+                                              lineHeight: '1.6',
+                                              color: '#334155',
+                                              whiteSpace: 'pre-wrap',
+                                              fontFamily: 'inherit',
+                                            }}
+                                          >
+                                            {entry.description}
+                                          </p>
+                                        )}
+
+                                        {/* Photos Layout (Standard Centered Word Layout from Categories.jsx) */}
+                                        {entry.photos && entry.photos.length > 0 && (
+                                          <div
+                                            style={{
+                                              display: 'flex',
+                                              flexDirection: 'column',
+                                              alignItems: 'center',
+                                              gap: '14px',
+                                              marginTop: '14px',
+                                            }}
+                                          >
+                                            {entry.photos.map((photo, pIdx) => {
+                                              const photoUrl = getPhotoUrl(photo);
+                                              return (
+                                                <div
+                                                  key={photo.id || pIdx}
+                                                  style={{
+                                                    width: '100%',
+                                                    maxWidth: '560px',
+                                                    textAlign: 'center',
+                                                    cursor: 'pointer',
+                                                    borderRadius: '8px',
+                                                    overflow: 'hidden',
+                                                    border: '1px solid #cbd5e1',
+                                                    boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
+                                                    backgroundColor: '#ffffff',
+                                                    padding: '8px',
+                                                    transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+                                                  }}
+                                                  onClick={() => setPreviewPhoto({ url: photoUrl, name: photo.file_name || 'Photo Preview', raw: photo })}
+                                                  title="Click to view full size on big screen"
+                                                >
+                                                  <img
+                                                    src={photoUrl}
+                                                    alt="Entry Photo"
+                                                    onError={(e) => handleImgError(e, photo)}
+                                                    style={{
+                                                      maxWidth: '100%',
+                                                      maxHeight: '380px',
+                                                      objectFit: 'contain',
+                                                      borderRadius: '4px',
+                                                      display: 'block',
+                                                      margin: '0 auto',
+                                                    }}
+                                                  />
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          });
+                        })()}
+                      </>
+                    )}
+                  </div>
                 </div>
-              )}
+
+                {/* Right Panel: Official Published PDF (Visible only when Compare is toggled ON) */}
+                {isSideBySide && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      height: '100%',
+                      backgroundColor: '#ffffff',
+                      borderRadius: '8px',
+                      overflow: 'hidden',
+                      border: '1px solid #cbd5e1',
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
+                    }}
+                  >
+                    <div
+                      style={{
+                        padding: '8px 14px',
+                        backgroundColor: '#f8fafc',
+                        borderBottom: '1px solid #e2e8f0',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span style={{ fontWeight: '700', fontSize: '0.82rem', color: '#1e293b', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <IconFileText size={15} style={{ color: '#dc2626' }} />
+                        <span>Official Published PDF</span>
+                      </span>
+                    </div>
+
+                    <div style={{ flex: 1, backgroundColor: '#334155', height: '100%' }}>
+                      <iframe
+                        src={previewPeriodMeta.publishedUpload.file_url}
+                        title="Official Published Newsletter PDF"
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          border: 'none',
+                          display: 'block',
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Full-Screen Photo Lightbox Modal */}
       {previewPhoto && (
@@ -4931,7 +5341,7 @@ const Periods = () => {
             position: 'fixed',
             inset: 0,
             backgroundColor: 'rgba(0, 0, 0, 0.88)',
-            zIndex: 10000,
+            zIndex: 10010,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -4990,6 +5400,108 @@ const Periods = () => {
                 boxShadow: '0 20px 40px rgba(0,0,0,0.5)',
               }}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Official Published PDF Reader Modal */}
+      {publishedPdfModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setPublishedPdfModal(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.8)',
+            backdropFilter: 'blur(4px)',
+            zIndex: 10001,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            className="modal-card"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '90vw',
+              maxWidth: '860px',
+              height: '92vh',
+              maxHeight: '94vh',
+              backgroundColor: '#1e293b',
+              borderRadius: '12px',
+              overflow: 'hidden',
+              display: 'flex',
+              flexDirection: 'column',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)',
+              border: '1px solid #334155',
+            }}
+          >
+            {/* Modal Header */}
+            <div
+              style={{
+                padding: '12px 20px',
+                backgroundColor: '#0f172a',
+                borderBottom: '1px solid #334155',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                color: '#ffffff',
+                flexShrink: 0,
+                gap: '12px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <IconFileText size={20} style={{ color: '#60a5fa' }} />
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: '700', color: '#f8fafc' }}>
+                    {publishedPdfModal.title || publishedPdfModal.file_name || 'Official Newsletter PDF'}
+                  </h3>
+                  {publishedPdfModal.rangeLabel && (
+                    <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                      Period: {publishedPdfModal.rangeLabel}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <button
+                  type="button"
+                  onClick={() => setPublishedPdfModal(null)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#94a3b8',
+                    cursor: 'pointer',
+                    padding: '6px',
+                    borderRadius: '6px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                  title="Close PDF reader"
+                >
+                  <IconX size={20} />
+                </button>
+              </div>
+            </div>
+
+            {/* Embedded PDF iframe */}
+            <div style={{ flex: 1, backgroundColor: '#334155', height: '100%' }}>
+              <iframe
+                src={publishedPdfModal.file_url}
+                title="Official Published Newsletter PDF"
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  border: 'none',
+                  display: 'block',
+                }}
+              />
+            </div>
           </div>
         </div>
       )}
