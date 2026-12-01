@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api, { baseURL } from '../api/api';
 import { useUser } from '../context/UserContext';
+import { useTheme } from '../context/ThemeContext';
 import DeadlineModal from '../components/DeadlineModal';
 import {
   IconChevronRight,
@@ -54,6 +55,7 @@ export const MONTH_NAMES_ABBREV = [
 
 const Periods = () => {
   const { user } = useUser();
+  const { isDarkMode } = useTheme();
   const navigate = useNavigate();
 
   const currentRole = (user?.activeRole || user?.role || '').toLowerCase().trim();
@@ -122,7 +124,17 @@ const Periods = () => {
   const [previewPhoto, setPreviewPhoto] = useState(null);
   const [submittingFinalize, setSubmittingFinalize] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
+  const [pdfMatches, setPdfMatches] = useState({});
+  const [loadingPdfMatches, setLoadingPdfMatches] = useState(false);
+  const [activePdfPage, setActivePdfPage] = useState(null);
+  const [pdfJumpKey, setPdfJumpKey] = useState(0);
   const [publishedPdfModal, setPublishedPdfModal] = useState(null);
+
+  const jumpToPdfPage = (pageNo) => {
+    if (!pageNo) return;
+    setActivePdfPage(pageNo);
+    setPdfJumpKey((k) => k + 1);
+  };
 
   // Re-open / Unlock popup state (for GH & Admin roles)
   const [reopenModalPeriod, setReopenModalPeriod] = useState(null);
@@ -1360,11 +1372,22 @@ const Periods = () => {
       publishedUpload,
     });
     setCompareMode(false);
+    setPdfMatches({});
+    setActivePdfPage(null);
+    setLoadingPdfMatches(false);
 
     setShowPeriodPreviewModal(true);
     setSelectedCenterFilter('all');
     setSelectedContributorId('all');
     setLoadingPreviewData(true);
+
+    if (publishedUpload && sDate && eDate) {
+      api.get(`/newsletter-upload/matches?start_date=${sDate}&end_date=${eDate}`)
+        .then((res) => {
+          if (res.data) setPdfMatches(res.data);
+        })
+        .catch((err) => console.warn('Could not pre-load PDF matches:', err));
+    }
 
     if (targetPeriodIds.length === 0) {
       setPreviewEntries([]);
@@ -1426,6 +1449,41 @@ const Periods = () => {
 
   const handleEmptyHalfPreviewClick = (e, monthData, halfNum, rangeLabel, publishedUpload = null) => {
     handleHalfPreviewClick(e, [], rangeLabel, monthData, halfNum, publishedUpload);
+  };
+
+  const handleToggleCompare = async () => {
+    const nextMode = !compareMode;
+    setCompareMode(nextMode);
+    if (nextMode) {
+      if (previewPeriodMeta?.publishedUpload && Object.keys(pdfMatches).length === 0) {
+        setLoadingPdfMatches(true);
+        try {
+          const res = await api.get(
+            `/newsletter-upload/matches?start_date=${previewPeriodMeta.sDate}&end_date=${previewPeriodMeta.eDate}`
+          );
+          if (res.data) {
+            setPdfMatches(res.data);
+            const firstMatched = previewEntries.find(
+              (entry) => res.data[entry.id]?.status === 'included' && res.data[entry.id]?.page_no
+            );
+            if (firstMatched) {
+              setActivePdfPage(res.data[firstMatched.id].page_no);
+            }
+          }
+        } catch (err) {
+          console.error('Error fetching PDF matches:', err);
+        } finally {
+          setLoadingPdfMatches(false);
+        }
+      } else if (Object.keys(pdfMatches).length > 0 && !activePdfPage) {
+        const firstMatched = previewEntries.find(
+          (entry) => pdfMatches[entry.id]?.status === 'included' && pdfMatches[entry.id]?.page_no
+        );
+        if (firstMatched) {
+          setActivePdfPage(pdfMatches[firstMatched.id].page_no);
+        }
+      }
+    }
   };
 
   // Open Department Selection Modal to Download
@@ -4749,15 +4807,15 @@ const Periods = () => {
                   {!isEditor && (
                     previewPeriodMeta?.publishedUpload ? (
                       <div
-                        onClick={() => setCompareMode(!compareMode)}
+                        onClick={handleToggleCompare}
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: '8px',
                           padding: '4px 12px 4px 8px',
                           borderRadius: '20px',
-                          backgroundColor: compareMode ? '#eff6ff' : '#ffffff',
-                          border: compareMode ? '1.5px solid #2563eb' : '1.5px solid #cbd5e1',
+                          backgroundColor: compareMode ? (isDarkMode ? '#1e3a8a' : '#eff6ff') : (isDarkMode ? '#1e293b' : '#ffffff'),
+                          border: compareMode ? '1.5px solid #2563eb' : (isDarkMode ? '1.5px solid #334155' : '1.5px solid #cbd5e1'),
                           cursor: 'pointer',
                           userSelect: 'none',
                           boxShadow: compareMode ? '0 2px 6px rgba(37,99,235,0.2)' : '0 1px 3px rgba(0,0,0,0.05)',
@@ -4771,7 +4829,7 @@ const Periods = () => {
                             width: '32px',
                             height: '18px',
                             borderRadius: '10px',
-                            backgroundColor: compareMode ? '#2563eb' : '#cbd5e1',
+                            backgroundColor: compareMode ? '#2563eb' : (isDarkMode ? '#475569' : '#cbd5e1'),
                             position: 'relative',
                             transition: 'background-color 0.2s ease',
                             flexShrink: 0,
@@ -4792,8 +4850,9 @@ const Periods = () => {
                           />
                         </div>
 
-                        <span style={{ fontSize: '0.8rem', fontWeight: '700', color: compareMode ? '#1d4ed8' : '#334155' }}>
-                          Compare with Official PDF
+                        <span style={{ fontSize: '0.8rem', fontWeight: '700', color: compareMode ? (isDarkMode ? '#bfdbfe' : '#1d4ed8') : (isDarkMode ? '#cbd5e1' : '#334155'), display: 'flex', alignItems: 'center', gap: '5px' }}>
+                          <span>Compare with Official PDF</span>
+                          {loadingPdfMatches && <IconLoader2 size={13} className="spin" style={{ color: '#2563eb' }} />}
                         </span>
                       </div>
                     ) : (
@@ -5154,10 +5213,76 @@ const Periods = () => {
                                     return (
                                       <div key={entry.id} style={{ paddingLeft: '8px' }}>
                                         {/* Title & Metadata Badges */}
-                                        <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' }}>
-                                          <h4 style={{ margin: 0, fontSize: '0.98rem', fontWeight: '700', color: '#0f172a' }}>
-                                            {itemNumber}. {entry.title}
-                                          </h4>
+                                        {(() => {
+                                          const match = pdfMatches[entry.id];
+                                          const isIncluded = match?.status === 'included';
+                                          const isPossible = match?.status === 'possible';
+                                          const pageNo = match?.page_no;
+                                          const isMatched = isIncluded || isPossible;
+
+                                          return (
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                                                <h4
+                                                  onClick={() => {
+                                                    if (compareMode && pageNo) {
+                                                      jumpToPdfPage(pageNo);
+                                                    }
+                                                  }}
+                                                  style={{
+                                                    margin: 0,
+                                                    fontSize: '0.98rem',
+                                                    fontWeight: '700',
+                                                    color: compareMode && isMatched ? (isDarkMode ? '#fef08a' : '#0f172a') : (isDarkMode ? '#f8fafc' : '#0f172a'),
+                                                    backgroundColor: compareMode && isIncluded
+                                                      ? (isDarkMode ? 'rgba(234, 179, 8, 0.28)' : '#fef08a')
+                                                      : compareMode && isPossible
+                                                      ? (isDarkMode ? 'rgba(245, 158, 11, 0.22)' : '#fef3c7')
+                                                      : 'transparent',
+                                                    padding: compareMode && isMatched ? '2px 8px' : '0',
+                                                    borderRadius: '4px',
+                                                    cursor: compareMode && pageNo ? 'pointer' : 'default',
+                                                    transition: 'all 0.15s ease',
+                                                    border: compareMode && isIncluded
+                                                      ? (isDarkMode ? '1px solid rgba(234, 179, 8, 0.5)' : '1px solid #fde047')
+                                                      : 'none',
+                                                  }}
+                                                  title={compareMode && pageNo ? `Click to jump to Page ${pageNo} in official PDF` : undefined}
+                                                >
+                                                  {itemNumber}. {entry.title}
+                                                </h4>
+
+                                                {compareMode && isMatched && pageNo && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => jumpToPdfPage(pageNo)}
+                                                    style={{
+                                                      cursor: 'pointer',
+                                                      display: 'inline-flex',
+                                                      alignItems: 'center',
+                                                      gap: '4px',
+                                                      fontSize: '0.74rem',
+                                                      color: isDarkMode ? '#93c5fd' : '#1d4ed8',
+                                                      backgroundColor: isDarkMode ? 'rgba(37, 99, 235, 0.2)' : '#eff6ff',
+                                                      border: isDarkMode ? '1px solid #1e40af' : '1px solid #bfdbfe',
+                                                      padding: '3px 10px',
+                                                      borderRadius: '999px',
+                                                      fontWeight: '700',
+                                                      flexShrink: 0,
+                                                      transition: 'all 0.15s ease',
+                                                    }}
+                                                    title={`Open Page ${pageNo} in official PDF`}
+                                                  >
+                                                    <span>Open Pg {pageNo} ↗</span>
+                                                  </button>
+                                                )}
+                                              </div>
+                                            </div>
+                                          );
+                                        })()}
+
+                                        {/* Metadata Badges */}
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
                                           {entryCenter && (
                                             <span
                                               style={{
@@ -5298,23 +5423,63 @@ const Periods = () => {
                     <div
                       style={{
                         padding: '8px 14px',
-                        backgroundColor: '#f8fafc',
-                        borderBottom: '1px solid #e2e8f0',
+                        backgroundColor: isDarkMode ? '#1e293b' : '#f8fafc',
+                        borderBottom: isDarkMode ? '1px solid #334155' : '1px solid #e2e8f0',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         flexShrink: 0,
                       }}
                     >
-                      <span style={{ fontWeight: '700', fontSize: '0.82rem', color: '#1e293b', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontWeight: '700', fontSize: '0.82rem', color: isDarkMode ? '#f8fafc' : '#1e293b', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <IconFileText size={15} style={{ color: '#dc2626' }} />
                         <span>Official Published PDF</span>
+                        {activePdfPage && (
+                          <span
+                            style={{
+                              fontSize: '0.74rem',
+                              color: '#2563eb',
+                              backgroundColor: isDarkMode ? 'rgba(37,99,235,0.2)' : '#eff6ff',
+                              border: isDarkMode ? '1px solid #1e40af' : '1px solid #bfdbfe',
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              fontWeight: '700',
+                              marginLeft: '6px',
+                            }}
+                          >
+                            Viewing Page {activePdfPage}
+                          </span>
+                        )}
                       </span>
+
+                      <a
+                        href={previewPeriodMeta.publishedUpload.file_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          fontSize: '0.74rem',
+                          color: '#2563eb',
+                          fontWeight: '600',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          textDecoration: 'none',
+                        }}
+                        title="Open official PDF in new tab"
+                      >
+                        <span>Open full screen</span>
+                        <IconExternalLink size={13} />
+                      </a>
                     </div>
 
                     <div style={{ flex: 1, backgroundColor: '#334155', height: '100%' }}>
                       <iframe
-                        src={previewPeriodMeta.publishedUpload.file_url}
+                        key={`pdf-page-${activePdfPage || 'default'}-${pdfJumpKey}`}
+                        src={
+                          activePdfPage
+                            ? `${previewPeriodMeta.publishedUpload.file_url.split('#')[0]}#page=${activePdfPage}`
+                            : previewPeriodMeta.publishedUpload.file_url
+                        }
                         title="Official Published Newsletter PDF"
                         style={{
                           width: '100%',

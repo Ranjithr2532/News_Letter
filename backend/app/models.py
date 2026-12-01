@@ -1,4 +1,5 @@
 from sqlalchemy import Column, Integer, String, Text, Date, DateTime, ForeignKey, Boolean
+from sqlalchemy import Column, Integer, String, Text, Date, DateTime, ForeignKey, Boolean, Float
 from sqlalchemy.orm import relationship, backref
 from sqlalchemy.sql import func
 from app.database import Base
@@ -226,5 +227,21 @@ class EmailNotificationLog(Base):
     sent_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class EntryPdfMatch(Base):
+    __tablename__ = "entry_pdf_matches"
 
-
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    upload_id = Column(Integer, ForeignKey("newsletter_upload.id", ondelete="CASCADE"), nullable=False, index=True)
+    entry_id = Column(Integer, ForeignKey("newsletter_entries.id", ondelete="CASCADE"), nullable=False, index=True)
+    status = Column(String(20), nullable=False, default="not_found")  # "included", "possible", "not_found"
+    page_no = Column(Integer, nullable=True)
+    score = Column(Float, nullable=True)
+    matched_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+    upload = relationship("NewsletterUpload", backref=backref("matches", cascade="all, delete-orphan", passive_deletes=True))
+    entry = relationship("NewsletterEntry", backref=backref("pdf_matches", cascade="all, delete-orphan", passive_deletes=True))
+
+
+
+

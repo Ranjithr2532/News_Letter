@@ -1173,7 +1173,7 @@ const Categories = () => {
             </button>
           )}
 
-          {/* Re-open Submissions Button (For Group Head or Editor when finalized) */}
+          {/* Re-open Submissions Button temporarily disabled — only Finalize Submissions is shown for GH
           {(isGhUser || isEditor) && period?.edit === false && (
             <button
               type="button"
@@ -1205,6 +1205,7 @@ const Categories = () => {
               <span>Re-open Submissions</span>
             </button>
           )}
+          */}
 
           {/* Download Full Newsletter */}
           <button

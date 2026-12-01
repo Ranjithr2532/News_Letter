@@ -116,6 +116,16 @@ class NewsletterUploadRead(BaseModel):
     uploaded_at: datetime
 
 
+class EntryPdfMatchRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    entry_id: int
+    status: str
+    page_no: Optional[int] = None
+    score: Optional[float] = None
+
+
+
 
 class PeriodRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -219,4 +229,4 @@ class NotificationRead(BaseModel):
 
 
 class NotificationUpdate(BaseModel):
-    is_read: bool
+    is_read: bool
