@@ -90,26 +90,22 @@ app.include_router(newsletter_upload.router, prefix="/newsletter-upload", tags=[
 
 # @app.on_event("startup")
 # def startup_scheduler():
+#     import logging
+#     logger = logging.getLogger("scheduler_startup")
 #     if not scheduler.running:
-#         # Schedule reminder emails on the 1st and 16th of every month at 10:00 AM
+#         today = date.today()
+#         # Schedule reminder emails for testing
 #         scheduler.add_job(
 #             automated_scheduled_reminder,
 #             trigger="cron",
-#             day="1,16",
-#             hour=10,
-#             minute=0,
+#             day=20,
+#             hour=14,
+#             minute=40,
 #             id="automated_newsletter_reminder",
 #             replace_existing=True
 #         )
 #         scheduler.start()
-
-#     # Same-Day Catch-up: Trigger if backend starts/restarts on the 1st or 16th
-#     today = date.today()
-#     if today.day in (1, 16):
-#         import logging
-#         logger = logging.getLogger("startup_catchup")
-#         logger.info(f"📅 Today is the {today.day}th! Checking same-day reminder catch-up...")
-#         automated_scheduled_reminder()
+#         logger.info(f"⏰ Scheduler started! Scheduled reminder for today ({today.strftime('%Y-%m-%d')}) at 12:00 PM.")
 
 
 @app.on_event("shutdown")

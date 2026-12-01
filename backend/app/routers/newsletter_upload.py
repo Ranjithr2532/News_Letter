@@ -8,9 +8,62 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app import models, schemas
 from app.services import minio_service
+from app.services.pdf_matcher import match_entries_against_pdf
 from app.routers.periods import sanitize_header_filename
 
 router = APIRouter()
+
+
+def run_pdf_matching_for_cycle(db: Session, upload_record: models.NewsletterUpload, file_bytes: bytes):
+    """
+    Scans the uploaded official newsletter PDF and automatically matches all
+    submitted entries in the cycle against the text of the PDF.
+    Saves the matching status and page number in entry_pdf_matches.
+    """
+    try:
+        periods = (
+            db.query(models.NewsletterPeriod)
+            .filter(
+                models.NewsletterPeriod.start_date == upload_record.start_date,
+                models.NewsletterPeriod.end_date == upload_record.end_date,
+            )
+            .all()
+        )
+        period_ids = [p.id for p in periods]
+        if not period_ids:
+            return
+
+        entries = (
+            db.query(models.NewsletterEntry)
+            .filter(models.NewsletterEntry.period_id.in_(period_ids))
+            .all()
+        )
+        if not entries:
+            return
+
+        match_results = match_entries_against_pdf(file_bytes, entries)
+
+        # Clear existing match records for this upload (handles re-uploads)
+        db.query(models.EntryPdfMatch).filter(
+            models.EntryPdfMatch.upload_id == upload_record.id
+        ).delete(synchronize_session=False)
+
+        for entry in entries:
+            res = match_results.get(entry.id)
+            if res:
+                m = models.EntryPdfMatch(
+                    upload_id=upload_record.id,
+                    entry_id=entry.id,
+                    status=res.get("status", "not_found"),
+                    page_no=res.get("page_no"),
+                    score=res.get("score", 0.0),
+                )
+                db.add(m)
+
+        db.commit()
+    except Exception as e:
+        print(f"[PDF Verification Service Error]: {e}")
+
 
 
 @router.post("/", response_model=schemas.NewsletterUploadRead)
@@ -106,7 +159,66 @@ def upload_published_newsletter(
 
     db.commit()
     db.refresh(upload_record)
+
+    # Automatically scan uploaded PDF and record matches for all cycle entries
+    run_pdf_matching_for_cycle(db, upload_record, file_bytes)
+
     return upload_record
+
+
+@router.get("/matches", response_model=dict)
+def get_pdf_matches_for_cycle(
+    start_date: date,
+    end_date: date,
+    db: Session = Depends(get_db),
+):
+    """
+    Returns the matching status and page number for entries in the specified cycle.
+    If matches haven't been computed yet (e.g. for pre-existing uploaded PDFs),
+    it automatically computes them on the fly and caches them in entry_pdf_matches.
+    """
+    upload = (
+        db.query(models.NewsletterUpload)
+        .filter(
+            models.NewsletterUpload.start_date == start_date,
+            models.NewsletterUpload.end_date == end_date,
+        )
+        .first()
+    )
+    if not upload:
+        return {}
+
+    existing_matches = (
+        db.query(models.EntryPdfMatch)
+        .filter(models.EntryPdfMatch.upload_id == upload.id)
+        .all()
+    )
+
+    if not existing_matches and upload.file_url:
+        try:
+            # Self-healing: if matches were not computed yet, compute them now
+            object_name = upload.file_url.split("/newsletter-bucket/")[-1].split("?")[0]
+            file_bytes = minio_service.get_file_bytes(object_name)
+            if file_bytes:
+                run_pdf_matching_for_cycle(db, upload, file_bytes)
+                existing_matches = (
+                    db.query(models.EntryPdfMatch)
+                    .filter(models.EntryPdfMatch.upload_id == upload.id)
+                    .all()
+                )
+        except Exception as e:
+            print(f"[Matches Auto-Compute Error]: {e}")
+
+    return {
+        str(m.entry_id): {
+            "entry_id": m.entry_id,
+            "status": m.status,
+            "page_no": m.page_no,
+            "score": m.score,
+        }
+        for m in existing_matches
+    }
+
 
 
 @router.get("/by-date", response_model=schemas.NewsletterUploadRead)

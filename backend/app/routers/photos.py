@@ -35,6 +35,7 @@ def process_and_create_photos(
     timestamp_prefix: int,
     file_idx: int = 0,
     current_display_order: int = 0,
+    caption: Optional[str] = None,
 ) -> List[models.EntryPhoto]:
     """
     Uploads image directly to MinIO object storage in-memory without saving to local disk.
@@ -65,6 +66,7 @@ def process_and_create_photos(
         entry_id=entry_id,
         file_path=web_file_path,
         original_filename=file.filename,
+        caption=caption,
         uploaded_by=uploaded_by,
         display_order=current_display_order,
     )
@@ -76,6 +78,7 @@ def upload_photo(
     entry_id: int = Form(...),
     uploaded_by: int = Form(...),
     display_order: int = Form(0),
+    caption: Optional[str] = Form(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
@@ -86,7 +89,7 @@ def upload_photo(
         raise HTTPException(status_code=404, detail="Entry not found")
 
     timestamp_prefix = int(datetime.now(timezone.utc).timestamp() * 1000)
-    photos = process_and_create_photos(file, entry_id, uploaded_by, timestamp_prefix, 0, display_order)
+    photos = process_and_create_photos(file, entry_id, uploaded_by, timestamp_prefix, 0, display_order, caption)
     for p in photos:
         db.add(p)
 
@@ -105,6 +108,7 @@ def upload_photo(
 def upload_photos_batch(
     entry_id: int = Form(...),
     uploaded_by: int = Form(...),
+    captions: Optional[str] = Form(None),
     files: List[UploadFile] = File(...),
     db: Session = Depends(get_db),
 ):
@@ -118,12 +122,25 @@ def upload_photos_batch(
     if entry.period and entry.period.edit is False:
         raise HTTPException(status_code=400, detail="This newsletter period has been finalized and is read-only.")
 
+    captions_list = []
+    if captions:
+        import json
+        try:
+            parsed = json.loads(captions)
+            if isinstance(parsed, list):
+                captions_list = parsed
+            else:
+                captions_list = [str(captions)]
+        except Exception:
+            captions_list = [c.strip() for c in captions.split(',')]
+
     existing_count = db.query(models.EntryPhoto).filter(models.EntryPhoto.entry_id == entry_id).count()
 
     created_photos = []
     timestamp_prefix = int(datetime.now(timezone.utc).timestamp() * 1000)
 
     for idx, file in enumerate(files):
+        cap = captions_list[idx] if idx < len(captions_list) else None
         file_photos = process_and_create_photos(
             file,
             entry_id,
@@ -131,6 +148,7 @@ def upload_photos_batch(
             timestamp_prefix,
             idx,
             existing_count + len(created_photos),
+            cap,
         )
         for p in file_photos:
             db.add(p)
@@ -144,6 +162,27 @@ def upload_photos_batch(
         db.refresh(photo)
 
     return created_photos
+
+
+@router.patch("/{photo_id}", response_model=schemas.PhotoRead)
+def update_photo(
+    photo_id: int,
+    photo_in: schemas.PhotoUpdate,
+    db: Session = Depends(get_db),
+):
+    photo = db.query(models.EntryPhoto).filter(models.EntryPhoto.id == photo_id).first()
+    if not photo:
+        raise HTTPException(status_code=404, detail="Photo not found")
+
+    if photo.entry and photo.entry.period and photo.entry.period.edit is False:
+        raise HTTPException(status_code=400, detail="This newsletter period has been finalized and is read-only.")
+
+    if photo_in.caption is not None:
+        photo.caption = photo_in.caption.strip() if photo_in.caption else None
+
+    db.commit()
+    db.refresh(photo)
+    return photo
 
 
 @router.delete("/{photo_id}")

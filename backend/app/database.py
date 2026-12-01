@@ -32,6 +32,7 @@ def sync_db_sequences():
         "notifications",
         "otps",
         "newsletter_upload",
+        "entry_pdf_matches",
     ]
 
     try:
@@ -49,4 +50,4 @@ def sync_db_sequences():
                 except Exception:
                     pass
     except Exception as e:
-        print(f"Warning: Could not sync PostgreSQL sequences on startup: {e}")
+        print(f"Warning: Could not sync PostgreSQL sequences on startup: {e}")

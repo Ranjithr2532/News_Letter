@@ -116,6 +116,16 @@ class NewsletterUploadRead(BaseModel):
     uploaded_at: datetime
 
 
+class EntryPdfMatchRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    entry_id: int
+    status: str
+    page_no: Optional[int] = None
+    score: Optional[float] = None
+
+
+
 
 class PeriodRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -142,9 +152,14 @@ class PhotoRead(BaseModel):
     entry_id: int
     file_path: str
     original_filename: Optional[str] = None
+    caption: Optional[str] = None
     uploaded_by: int
     display_order: int
     uploaded_at: datetime
+
+
+class PhotoUpdate(BaseModel):
+    caption: Optional[str] = None
 
 
 # ---------- Newsletter Entry ----------
@@ -214,4 +229,4 @@ class NotificationRead(BaseModel):
 
 
 class NotificationUpdate(BaseModel):
-    is_read: bool
+    is_read: bool

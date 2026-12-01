@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/api';
 import { useUser, isDualRoleUser } from '../context/UserContext';
@@ -220,7 +220,7 @@ const Login = () => {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px', marginTop: '8px' }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem', color: '#475569', cursor: 'pointer', userSelect: 'none' }}>
+              <label className="login-show-password-label" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem', cursor: 'pointer', userSelect: 'none' }}>
                 <input
                   type="checkbox"
                   checked={showPassword}
@@ -232,11 +232,11 @@ const Login = () => {
 
               <button
                 type="button"
+                className="login-forgot-btn"
                 onClick={handleOpenForgotModal}
                 style={{
                   background: 'none',
                   border: 'none',
-                  color: '#2563eb',
                   fontSize: '0.84rem',
                   fontWeight: '600',
                   cursor: 'pointer',
@@ -278,8 +278,8 @@ const Login = () => {
           onClick={() => setDualRoleUser(null)}
         >
           <div
+            className="dual-role-modal-card"
             style={{
-              backgroundColor: '#ffffff',
               borderRadius: '20px',
               maxWidth: '420px',
               width: '100%',
@@ -423,8 +423,8 @@ const Login = () => {
           onClick={() => setShowForgotModal(false)}
         >
           <div
+            className="login-modal-card"
             style={{
-              backgroundColor: '#ffffff',
               borderRadius: '16px',
               maxWidth: '440px',
               width: '100%',
@@ -438,12 +438,12 @@ const Login = () => {
             {/* Close Button */}
             <button
               type="button"
+              className="login-modal-close-btn"
               onClick={() => setShowForgotModal(false)}
               style={{
                 position: 'absolute',
                 top: '16px',
                 right: '16px',
-                background: '#f1f5f9',
                 border: 'none',
                 borderRadius: '50%',
                 width: '32px',
@@ -452,7 +452,6 @@ const Login = () => {
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
-                color: '#64748b',
               }}
             >
               <IconX size={18} />
@@ -475,10 +474,10 @@ const Login = () => {
               >
                 <IconKey size={24} />
               </div>
-              <h3 style={{ fontSize: '1.25rem', fontWeight: '800', color: '#0f172a', margin: '0 0 4px 0' }}>
+              <h3 className="login-modal-title" style={{ fontSize: '1.25rem', fontWeight: '800', margin: '0 0 4px 0' }}>
                 Reset Password
               </h3>
-              <p style={{ fontSize: '0.85rem', color: '#64748b', margin: 0 }}>
+              <p className="login-modal-sub" style={{ fontSize: '0.85rem', margin: 0 }}>
                 {forgotStep === 1 && 'Enter your registered email to receive a 6-digit OTP.'}
                 {forgotStep === 2 && `Enter the 6-digit OTP sent to ${forgotEmail}.`}
                 {forgotStep === 3 && 'Enter your new password below.'}
