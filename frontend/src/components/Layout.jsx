@@ -323,18 +323,6 @@ const Layout = () => {
                 <div className="profile-card-footer">
                   <button
                     type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      handleOpenManual();
-                    }}
-                    className="profile-manual-btn"
-                    title={`Open ${formatRole(user?.activeRole || user?.role)} Manual (PDF)`}
-                  >
-                    <IconBook size={15} />
-                    <span>User Manual</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={handleLogout}
                     className="profile-logout-btn"
                   >

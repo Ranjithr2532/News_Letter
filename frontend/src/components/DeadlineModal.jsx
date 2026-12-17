@@ -33,10 +33,15 @@ const DeadlineModal = () => {
       const res = await api.get(`/notifications/?user_id=${user.id}&unread_only=true`);
       const unreadList = res.data || [];
       if (unreadList.length > 0) {
-        // Only pop up during the active 5-day submission window (16th–20th for Stage 1, 1st–5th for Stage 2).
-        // After the 20th or 5th, reminders stay silently in the Notification Bell without popping up.
+        // Only pop up during the 2-day reminder window (24th–25th or 9th–10th for users; active GH_FINALIZE for GH).
         const now = new Date();
         const todayZero = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+        const parseLocalDate = (dateStr) => {
+          const [yr, mo, dy] = String(dateStr).split('-').map(Number);
+          return new Date(yr, (mo || 1) - 1, dy || 1);
+        };
 
         const activePopup = unreadList.find((notif) => {
           if (notif.notification_type === 'GH_FINALIZE') {
@@ -45,16 +50,16 @@ const DeadlineModal = () => {
 
           if (notif.notification_type === 'USER_MIDPOINT') {
             if (!notif.period_start_date) return false;
-            const start = new Date(notif.period_start_date);
-            const deadline20 = new Date(start.getFullYear(), start.getMonth(), 20).getTime();
-            return todayZero <= deadline20;
+            const start = parseLocalDate(notif.period_start_date);
+            const deadline25 = new Date(start.getFullYear(), start.getMonth(), 25).getTime();
+            return todayZero >= deadline25 - ONE_DAY_MS && todayZero <= deadline25;
           }
 
           if (notif.notification_type === 'USER_FINAL') {
             if (!notif.period_end_date) return false;
-            const end = new Date(notif.period_end_date);
-            const deadline5 = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 5).getTime();
-            return todayZero <= deadline5;
+            const end = parseLocalDate(notif.period_end_date);
+            const deadline = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 10).getTime();
+            return todayZero >= deadline - ONE_DAY_MS && todayZero <= deadline;
           }
 
           return false;

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import api from '../api/api';
+import api, { baseURL } from '../api/api';
 import { useUser } from '../context/UserContext';
 import { formatErrorMessage } from '../utils/formatError';
 import { validateAndCompressFiles } from '../utils/imageCompressor';
@@ -93,6 +93,9 @@ const Categories = () => {
   const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // Add Photo + Caption modal state (when clicking "+ Photo" on an existing entry)
+  const [addPhotoModal, setAddPhotoModal] = useState(null);
 
   // Custom Category Modal state
   const [showOtherModal, setShowOtherModal] = useState(false);
@@ -289,15 +292,15 @@ const Categories = () => {
     if (photoPath.startsWith('http://') || photoPath.startsWith('https://')) {
       return photoPath;
     }
-    return `http://${window.location.hostname || 'localhost'}:8005/${photoPath.replace(/^\/+/, '')}`;
+    return `${baseURL}/${photoPath.replace(/^\/+/, '')}`;
   };
 
   const handleImgError = (e, photo) => {
     if (!photo) return;
-    const rawPath = photo.file_path || photo.url || '';
+    const rawPath = (photo.file_path || photo.url || '').replace(/\\/g, '/');
     const filename = rawPath.split('/').pop();
     if (!filename) return;
-    const fallbackUrl = `http://${window.location.hostname || 'localhost'}:8005/uploads/${filename}`;
+    const fallbackUrl = `${baseURL}/uploads/${filename}`;
     if (e.target.src !== fallbackUrl) {
       e.target.src = fallbackUrl;
     }
@@ -521,46 +524,84 @@ const Categories = () => {
     }
   };
 
-  // Handle adding a photo to an existing entry
+  // Open caption modal before uploading photos to an existing entry
   const handleAddPhotoToEntry = async (entryId, catId, files) => {
     if (!files || files.length === 0) return;
     try {
       const processedFiles = await validateAndCompressFiles(files);
+      const items = processedFiles.map((file) => ({
+        file,
+        previewUrl: URL.createObjectURL(file),
+        caption: '',
+      }));
+      setAddPhotoModal({ entryId, catId, items, uploading: false });
+    } catch (err) {
+      alert(err.message || 'Failed to process files.');
+    }
+  };
+
+  const closeAddPhotoModal = () => {
+    setAddPhotoModal((prev) => {
+      if (prev?.items) {
+        prev.items.forEach((item) => {
+          try {
+            URL.revokeObjectURL(item.previewUrl);
+          } catch {
+            // ignore
+          }
+        });
+      }
+      return null;
+    });
+  };
+
+  const handleConfirmAddPhotos = async () => {
+    if (!addPhotoModal || addPhotoModal.items.length === 0) return;
+    const { entryId, catId, items } = addPhotoModal;
+    const captionsList = items.map((item) => (item.caption || '').trim());
+
+    setAddPhotoModal((prev) => (prev ? { ...prev, uploading: true } : prev));
+
+    try {
       const formData = new FormData();
       formData.append('entry_id', entryId);
       formData.append('uploaded_by', user.id);
-      processedFiles.forEach((file) => {
-        formData.append('files', file);
+      items.forEach((item) => {
+        formData.append('files', item.file);
       });
+      formData.append('captions', JSON.stringify(captionsList));
       await api.post('/photos/batch', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       fetchCategoryEntries(catId);
+      fetchAllPeriodEntries();
+      closeAddPhotoModal();
     } catch (err) {
-      if (err.message && (err.message.includes('15 MB') || err.message.includes('PDF') || err.message.includes('image file') || err.message.includes('not supported'))) {
-        alert(err.message);
-        return;
-      }
       console.warn('Batch upload to existing entry failed, trying single upload:', err);
-      try {
-        const processedFiles = await validateAndCompressFiles(files);
-        for (let i = 0; i < processedFiles.length; i++) {
-          const formData = new FormData();
-          formData.append('entry_id', entryId);
-          formData.append('uploaded_by', user.id);
-          formData.append('display_order', i);
-          formData.append('file', processedFiles[i]);
-          try {
-            await api.post('/photos/', formData, {
-              headers: { 'Content-Type': 'multipart/form-data' },
-            });
-          } catch (singleErr) {
-            console.error('Failed to upload single photo:', singleErr);
-          }
+      let anyUploaded = false;
+      for (let i = 0; i < items.length; i++) {
+        const formData = new FormData();
+        formData.append('entry_id', entryId);
+        formData.append('uploaded_by', user.id);
+        formData.append('display_order', i);
+        formData.append('caption', captionsList[i] || '');
+        formData.append('file', items[i].file);
+        try {
+          await api.post('/photos/', formData, {
+            headers: { 'Content-Type': 'multipart/form-data' },
+          });
+          anyUploaded = true;
+        } catch (singleErr) {
+          console.error('Failed to upload single photo:', singleErr);
         }
+      }
+      if (anyUploaded) {
         fetchCategoryEntries(catId);
-      } catch (innerErr) {
-        alert(innerErr.message || 'Failed to process files.');
+        fetchAllPeriodEntries();
+        closeAddPhotoModal();
+      } else {
+        setAddPhotoModal((prev) => (prev ? { ...prev, uploading: false } : prev));
+        alert(formatErrorMessage(err, 'Failed to upload photos.'));
       }
     }
   };
@@ -4040,6 +4081,264 @@ const Categories = () => {
                   </>
                 ) : (
                   <span>Confirm Re-open</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add Photo & Caption Modal (triggered by "+ Photo" on saved entries) */}
+      {addPhotoModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !addPhotoModal.uploading && closeAddPhotoModal()}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+            backdropFilter: 'blur(5px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10002,
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '540px',
+              maxHeight: '85vh',
+              backgroundColor: '#ffffff',
+              borderRadius: '16px',
+              border: '1px solid #e2e8f0',
+              boxShadow: '0 24px 48px -12px rgba(15, 23, 42, 0.3)',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              animation: 'profilePopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1)',
+            }}
+          >
+            {/* Header */}
+            <div
+              style={{
+                padding: '16px 20px',
+                borderBottom: '1px solid #e2e8f0',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                backgroundColor: '#f8fafc',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div
+                  style={{
+                    width: '34px',
+                    height: '34px',
+                    borderRadius: '10px',
+                    backgroundColor: '#eff6ff',
+                    color: '#2563eb',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <IconCamera size={18} />
+                </div>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.02rem', fontWeight: '700', color: '#0f172a' }}>
+                    Add Photo{addPhotoModal.items.length > 1 ? 's' : ''} &amp; Caption{addPhotoModal.items.length > 1 ? 's' : ''}
+                  </h3>
+                  <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                    Enter an optional caption before uploading
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => !addPhotoModal.uploading && closeAddPhotoModal()}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#94a3b8',
+                  cursor: addPhotoModal.uploading ? 'not-allowed' : 'pointer',
+                  padding: '4px',
+                  display: 'flex',
+                }}
+              >
+                <IconX size={18} />
+              </button>
+            </div>
+
+            {/* Body: Photo cards with caption inputs */}
+            <div
+              style={{
+                padding: '16px 20px',
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              {addPhotoModal.items.map((item, idx) => (
+                <div
+                  key={idx}
+                  className="photo-item-card"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '12px',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border: '1px solid #e2e8f0',
+                    backgroundColor: '#ffffff',
+                  }}
+                >
+                  <div
+                    className="photo-preview-thumb"
+                    style={{
+                      width: '72px',
+                      height: '72px',
+                      borderRadius: '8px',
+                      overflow: 'hidden',
+                      flexShrink: 0,
+                      border: '1px solid #e2e8f0',
+                    }}
+                  >
+                    <img
+                      src={item.previewUrl}
+                      alt={item.file.name}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  </div>
+
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      className="photo-item-filename"
+                      style={{
+                        fontSize: '0.78rem',
+                        fontWeight: '600',
+                        marginBottom: '6px',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        color: '#334155',
+                      }}
+                      title={item.file.name}
+                    >
+                      {item.file.name}
+                    </div>
+                    <input
+                      type="text"
+                      className="photo-caption-input"
+                      value={item.caption}
+                      disabled={addPhotoModal.uploading}
+                      placeholder="Enter photo caption / title (optional)..."
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setAddPhotoModal((prev) => {
+                          if (!prev) return prev;
+                          const nextItems = prev.items.map((it, i) =>
+                            i === idx ? { ...it, caption: val } : it
+                          );
+                          return { ...prev, items: nextItems };
+                        });
+                      }}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={addPhotoModal.uploading}
+                    onClick={() => {
+                      try {
+                        URL.revokeObjectURL(item.previewUrl);
+                      } catch {
+                        // ignore
+                      }
+                      setAddPhotoModal((prev) => {
+                        if (!prev) return null;
+                        const remaining = prev.items.filter((_, i) => i !== idx);
+                        return remaining.length > 0 ? { ...prev, items: remaining } : null;
+                      });
+                    }}
+                    title="Remove photo"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#94a3b8',
+                      cursor: addPhotoModal.uploading ? 'not-allowed' : 'pointer',
+                      padding: '4px',
+                      display: 'flex',
+                    }}
+                  >
+                    <IconX size={16} />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {/* Footer */}
+            <div
+              style={{
+                padding: '14px 20px',
+                borderTop: '1px solid #e2e8f0',
+                backgroundColor: '#f8fafc',
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: '10px',
+              }}
+            >
+              <button
+                type="button"
+                onClick={closeAddPhotoModal}
+                disabled={addPhotoModal.uploading}
+                style={{
+                  padding: '8px 16px',
+                  borderRadius: '8px',
+                  border: '1px solid #cbd5e1',
+                  backgroundColor: '#ffffff',
+                  color: '#475569',
+                  fontSize: '0.86rem',
+                  fontWeight: '600',
+                  cursor: addPhotoModal.uploading ? 'not-allowed' : 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={handleConfirmAddPhotos}
+                disabled={addPhotoModal.uploading}
+                style={{
+                  padding: '8px 18px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#2563eb',
+                  color: '#ffffff',
+                  fontSize: '0.86rem',
+                  fontWeight: '600',
+                  cursor: addPhotoModal.uploading ? 'not-allowed' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  opacity: addPhotoModal.uploading ? 0.75 : 1,
+                }}
+              >
+                {addPhotoModal.uploading ? (
+                  <>
+                    <IconLoader2 size={15} className="animate-spin" />
+                    <span>Uploading...</span>
+                  </>
+                ) : (
+                  <>
+                    <IconUpload size={15} />
+                    <span>Upload Photo{addPhotoModal.items.length > 1 ? 's' : ''}</span>
+                  </>
                 )}
               </button>
             </div>

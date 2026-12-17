@@ -187,7 +187,7 @@ def build_email_template(
             </p>
         </div>
 
-        <p style="margin: 14px 0;">We also welcome your suggestions and ideas for enhancing the CMTI Newsletter.</p>
+        <p style="margin: 14px 0;">We also welcome your suggestions and ideas for enhancing the CMTI Newsletter Portal.</p>
 
         <p style="margin: 14px 0 0 0;">Thank you for your continued support and cooperation.</p>
 

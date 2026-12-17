@@ -1,20 +1,25 @@
 from datetime import date, timedelta
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app import models
 
 
+def _format_cycle_label(start_date: date, end_date: date) -> str:
+    """Formats a concise date range label such as 'Dec 1–15' or 'Dec 16–Jan 15'."""
+    if start_date.year == end_date.year and start_date.month == end_date.month:
+        return f"{start_date.strftime('%b')} {start_date.day}–{end_date.day}"
+    return f"{start_date.strftime('%b')} {start_date.day}–{end_date.strftime('%b')} {end_date.day}"
+
+
 def calculate_period_milestones(start_date: date, end_date: date):
     """
-    Calculates the two-stage milestones and submission deadlines for any period:
-    - Stage 1 (First Half):
-        - Only applicable if period starts at beginning of month/quarter (start_date.day <= 5) and duration >= 20 days.
-        - Activity range: start_date to 15th (or midpoint)
-        - Submission window: 16th to 20th
-        - Target deadline: 20th
-    - Stage 2 (Second Half / Final):
-        - Activity range: up to end_date
-        - Submission window: day after end_date up to end_date + 5 days (1st–5th of next month)
-        - Target deadline: final_deadline (5th of next month)
+    Calculates the 10-day submission milestones for any newsletter period:
+    - Stage 1 (First Half, for full-month periods):
+        - Activity range: start_date to 15th
+        - Deadline: 25th of the same month (first_half_end + 10 days)
+    - Stage 2 (15-day half period or month-end final):
+        - Activity range: start_date to end_date
+        - Deadline: end_date + 10 days (25th for 1st–15th cycles; 10th of next month for 16th–end cycles)
     """
     total_days = (end_date - start_date).days
     if total_days <= 0:
@@ -25,45 +30,31 @@ def calculate_period_milestones(start_date: date, end_date: date):
     if has_first_half:
         if start_date.year == end_date.year and start_date.month == end_date.month:
             first_half_end = date(start_date.year, start_date.month, 15)
-            first_half_deadline = date(start_date.year, start_date.month, 20)
         else:
             mid_days = total_days // 2
             first_half_end = start_date + timedelta(days=mid_days)
-            first_half_deadline = first_half_end + timedelta(days=5)
+        first_half_deadline = first_half_end + timedelta(days=10)
     else:
         first_half_end = None
         first_half_deadline = None
 
-    final_deadline = end_date + timedelta(days=5)
+    final_deadline = end_date + timedelta(days=10)
     return has_first_half, first_half_end, first_half_deadline, final_deadline
 
 
 def check_and_generate_deadline_notifications(db: Session):
     """
-    Checks active newsletter periods and manages two-checkpoint milestone notifications
-    for department members and Group Heads (GH):
+    Manages clean, single-cycle in-app deadline reminders aligned with the 10-day submission schedule
+    (25th for 1st–15th cycles; 10th of next month for 16th–month-end cycles):
 
-    1. First Half Milestone (e.g., Jan 16 to Jan 20):
-       - Regular Users only: "First half (1st–15th) completed. Please add the descriptions and photos for your activities by 20-Jan (X days left)."
-       - (GH does not receive midpoint notifications).
-    2. Second Half / Final Milestone (e.g., Feb 1 to Feb 5):
-       - Regular Users: "Period completed. Please add all remaining descriptions and photos by 05-Feb (X days left)."
-       - Group Heads: "The entry deadline for '[Title]' is on 05-Feb. Please review the descriptions and photos, and finalize the newsletter edition."
-    3. Post-Deadline Finalization (from Feb 6 onwards):
-       - Group Heads: "The entry deadline for '[Title]' was on 05-Feb. Please review all descriptions and photos, and click 'Finalize Newsletter'."
+    - Regular Users: Notified only 1 day before deadline (24th / 9th) and on the deadline day (25th / 10th).
+    - Group Heads (GH): Notified on the deadline day and the day after (25th–26th / 10th–11th) to review and finalize.
+    - Expired notifications and notifications for finalized periods are cleaned up automatically so users
+      never accumulate duplicate or outdated alerts.
     """
     today = date.today()
 
-    # 0. Clean up stale notifications from past calendar years
-    db.query(models.Notification).filter(
-        models.Notification.period_id.in_(
-            db.query(models.NewsletterPeriod.id).filter(
-                models.NewsletterPeriod.end_date < date(today.year, 1, 1)
-            )
-        )
-    ).delete(synchronize_session=False)
-
-    # 1. Clean up notifications for finalized periods (edit == False)
+    # 1. Clean up notifications for finalized periods (edit == False) and obsolete GH_MIDPOINT rows
     db.query(models.Notification).filter(
         models.Notification.period_id.in_(
             db.query(models.NewsletterPeriod.id).filter(
@@ -72,129 +63,104 @@ def check_and_generate_deadline_notifications(db: Session):
         )
     ).delete(synchronize_session=False)
 
-    # 2. Clean up any obsolete GH midpoint notifications
     db.query(models.Notification).filter(
         models.Notification.notification_type == "GH_MIDPOINT"
     ).delete(synchronize_session=False)
 
-    # Process active periods (edit == True)
-    active_periods = db.query(models.NewsletterPeriod).filter(models.NewsletterPeriod.edit == True).all()
+    active_periods = (
+        db.query(models.NewsletterPeriod)
+        .filter(models.NewsletterPeriod.edit == True)
+        .order_by(models.NewsletterPeriod.end_date.desc(), models.NewsletterPeriod.id.asc())
+        .all()
+    )
+
+    desired_keys = set()
 
     for period in active_periods:
-        if not period.start_date or not period.end_date:
-            continue
-
-        # Ignore periods from previous calendar years
-        if period.end_date.year < today.year:
+        if not period.start_date or not period.end_date or not period.group_name:
             continue
 
         # Retroactive creation safeguard (>30 days after end_date)
         if period.created_at and (period.created_at.date() - period.end_date).days > 30 and today >= period.created_at.date():
             continue
 
-        group_name = period.group_name
-        if not group_name:
-            continue
-
         has_first_half, first_half_end, first_half_deadline, final_deadline = calculate_period_milestones(
             period.start_date, period.end_date
         )
 
-        # Determine which stage is active today
-        is_stage_1 = bool(
+        # Determine active 2-day reminder windows
+        user_stage_1_active = bool(
             has_first_half
-            and first_half_end
-            and today > first_half_end
-            and today <= period.end_date
+            and first_half_deadline
+            and today in (first_half_deadline - timedelta(days=1), first_half_deadline)
         )
-        is_stage_2 = today > period.end_date
+        user_stage_2_active = today in (final_deadline - timedelta(days=1), final_deadline)
+        gh_active = today in (final_deadline, final_deadline + timedelta(days=1))
 
-        if not is_stage_1 and not is_stage_2:
-            # Still in early collection phase: No notifications needed
+        if not user_stage_1_active and not user_stage_2_active and not gh_active:
             continue
 
         users = db.query(models.User).filter(
-            models.User.group == group_name
+            func.lower(func.trim(models.User.group)) == period.group_name.strip().lower()
         ).all()
 
+        cycle_label = _format_cycle_label(period.start_date, period.end_date)
+
         for user in users:
-            is_gh = bool(user.role and user.role.strip().lower() == "gh")
+            role_lower = (user.role or "").strip().lower()
+            is_gh = "gh" in role_lower or "group head" in role_lower
 
-            if is_stage_2:
-                # Stage 2: Second Half / Final Window (e.g., Feb 1 to Feb 5, and after)
-                days_left = (final_deadline - today).days
+            notification_type = None
+            title = None
+            msg = None
 
-                if is_gh:
-                    notification_type = "GH_FINALIZE"
-                    title = "Review & Finalize Newsletter"
-                    if days_left >= 0:
-                        msg = (
-                            f"The entry deadline for '{period.title}' is on {final_deadline.strftime('%d-%b-%Y')}. "
-                            f"Please review the descriptions and photos, and finalize the newsletter edition."
-                        )
-                    else:
-                        msg = (
-                            f"The entry deadline for '{period.title}' was on {final_deadline.strftime('%d-%b-%Y')}. "
-                            f"Please review all descriptions and photos, and click 'Finalize Newsletter'."
-                        )
-                else:
-                    notification_type = "USER_FINAL"
-                    title = "Final Newsletter Update"
-                    if days_left > 1:
-                        msg = (
-                            f"Period completed. Please add all remaining descriptions and photos "
-                            f"by {final_deadline.strftime('%d-%b')} ({days_left} days left)."
-                        )
-                    elif days_left == 1:
-                        msg = (
-                            f"Period completed. Please add all remaining descriptions and photos "
-                            f"by tomorrow ({final_deadline.strftime('%d-%b')})."
-                        )
-                    elif days_left == 0:
-                        msg = (
-                            f"Period completed. Today is the last day to add all remaining descriptions and photos "
-                            f"({final_deadline.strftime('%d-%b')})."
-                        )
-                    else:
-                        msg = (
-                            f"The entry deadline for '{period.title}' passed on {final_deadline.strftime('%d-%b')}. "
-                            f"Please add any remaining descriptions and photos."
-                        )
-
-            else:
-                # Stage 1: First Half Window (16th to 20th)
-                # Group Head (GH) does NOT receive Stage 1 notifications (only regular contributors)
-                if is_gh:
+            if is_gh:
+                if not gh_active:
                     continue
-
-                notification_type = "USER_MIDPOINT"
-                title = "Newsletter Update Reminder"
-                days_left = (first_half_deadline - today).days
-
-                start_fmt = period.start_date.strftime('%d-%b')
-                end_fmt = first_half_end.strftime('%d-%b')
-                dead_fmt = first_half_deadline.strftime('%d-%b')
-
-                if days_left > 1:
+                notification_type = "GH_FINALIZE"
+                title = "Review & Finalize Newsletter"
+                msg = (
+                    f"Please review the submitted department descriptions and photos "
+                    f"for {cycle_label} and finalize the newsletter."
+                )
+            elif user_stage_2_active:
+                notification_type = "USER_FINAL"
+                title = "Newsletter Submission Reminder"
+                deadline_fmt = final_deadline.strftime("%d-%b")
+                if today == final_deadline - timedelta(days=1):
                     msg = (
-                        f"First half ({start_fmt}–{end_fmt}) completed. "
-                        f"Please add the descriptions and photos for your activities by {dead_fmt} ({days_left} days left)."
-                    )
-                elif days_left == 1:
-                    msg = (
-                        f"First half ({start_fmt}–{end_fmt}) completed. "
-                        f"Please add the descriptions and photos for your activities by tomorrow ({dead_fmt})."
-                    )
-                elif days_left == 0:
-                    msg = (
-                        f"First half ({start_fmt}–{end_fmt}) completed. "
-                        f"Today is the last day to add the descriptions and photos ({dead_fmt})."
+                        f"Please upload any remaining activity descriptions and photos "
+                        f"for {cycle_label} by tomorrow ({deadline_fmt})."
                     )
                 else:
                     msg = (
-                        f"The first half deadline for '{period.title}' passed on {dead_fmt}. "
-                        f"Please add your descriptions and photos."
+                        f"Please upload any remaining activity descriptions and photos "
+                        f"for {cycle_label} today ({deadline_fmt})."
                     )
+            elif user_stage_1_active:
+                notification_type = "USER_MIDPOINT"
+                title = "Newsletter Submission Reminder"
+                half_label = _format_cycle_label(period.start_date, first_half_end)
+                deadline_fmt = first_half_deadline.strftime("%d-%b")
+                if today == first_half_deadline - timedelta(days=1):
+                    msg = (
+                        f"Please upload any remaining activity descriptions and photos "
+                        f"for {half_label} by tomorrow ({deadline_fmt})."
+                    )
+                else:
+                    msg = (
+                        f"Please upload any remaining activity descriptions and photos "
+                        f"for {half_label} today ({deadline_fmt})."
+                    )
+
+            if not notification_type:
+                continue
+
+            # Deduplicate per (user, cycle dates, notification_type) so duplicate DB periods never spam the bell
+            cycle_dedup_key = (user.id, period.start_date, period.end_date, notification_type)
+            if cycle_dedup_key in desired_keys:
+                continue
+            desired_keys.add(cycle_dedup_key)
 
             existing = db.query(models.Notification).filter(
                 models.Notification.user_id == user.id,
@@ -203,7 +169,6 @@ def check_and_generate_deadline_notifications(db: Session):
             ).first()
 
             if existing:
-                # Dynamically update existing unread notification text without creating duplicate rows
                 if not existing.is_read:
                     if existing.title != title:
                         existing.title = title
@@ -219,6 +184,16 @@ def check_and_generate_deadline_notifications(db: Session):
                     is_read=False,
                 )
                 db.add(notif)
+
+    # 2. Remove stale unread notifications that are outside today's active reminder window
+    stale_unread = db.query(models.Notification).filter(models.Notification.is_read == False).all()
+    for notif in stale_unread:
+        if notif.period:
+            key = (notif.user_id, notif.period.start_date, notif.period.end_date, notif.notification_type)
+            if key not in desired_keys:
+                db.delete(notif)
+        else:
+            db.delete(notif)
 
     try:
         db.commit()

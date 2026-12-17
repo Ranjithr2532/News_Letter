@@ -4,69 +4,64 @@ from freezegun import freeze_time
 from app import models
 
 
-def test_stage1_first_half_notifications(client, test_user, db_session):
+def test_half_period_notifications_two_day_window(client, test_user, db_session):
     """
-    Tests Stage 1 (1st-15th):
-    - On Jan 10 (early collection): No notification
-    - On Jan 16 (first half concluded, 4 days left to Jan 20): Creates notification with "4 days left"
-    - On Jan 19 (tomorrow is Jan 20): Updates message to "tomorrow"
-    - Mark as read: unread count goes to 0
+    Tests 1st-15th half period (Dec 1-15 -> deadline Dec 25):
+    - On Dec 17 (8 days before deadline): No notification
+    - On Dec 24 (1 day before deadline): Notification says "by tomorrow (25-Dec)"
+    - On Dec 25 (deadline day): Same notification updates to "today (25-Dec)"
+    - On Dec 26 (window ended): Unread notification is cleaned up automatically
     """
-    with freeze_time("2026-01-01"):
+    with freeze_time("2026-12-01"):
         period = models.NewsletterPeriod(
             group_name=test_user.group_name,
-            title="January 2026 Edition",
-            start_date=date(2026, 1, 1),
-            end_date=date(2026, 1, 31),
+            title="Dec 1 - Dec 15, 2026",
+            start_date=date(2026, 12, 1),
+            end_date=date(2026, 12, 15),
             created_by=test_user.id,
-            created_at=datetime(2026, 1, 1, 10, 0, 0),
+            created_at=datetime(2026, 12, 1, 10, 0, 0),
             edit=True,
         )
         db_session.add(period)
         db_session.commit()
 
-    # 1. On Jan 10 (early collection phase)
-    with freeze_time("2026-01-10"):
+    # 1. Early (Dec 17) -> 0 notifications
+    with freeze_time("2026-12-17"):
         res = client.get(f"/notifications/?user_id={test_user.id}&unread_only=true")
         assert res.status_code == 200
         assert len(res.json()) == 0
 
-    # 2. On Jan 16 (4 days left until Jan 20)
+    # 2. One day before deadline (Dec 24)
+    with freeze_time("2026-12-24"):
+        res = client.get(f"/notifications/?user_id={test_user.id}&unread_only=true")
+        assert res.status_code == 200
+        notifs = res.json()
+        assert len(notifs) == 1
+        assert notifs[0]["title"] == "Newsletter Submission Reminder"
+        assert "by tomorrow (25-Dec)" in notifs[0]["message"]
+
+    # 3. Deadline day (Dec 25) -> updates in-place, no duplicate
+    with freeze_time("2026-12-25"):
+        res = client.get(f"/notifications/?user_id={test_user.id}&unread_only=true")
+        assert res.status_code == 200
+        notifs = res.json()
+        assert len(notifs) == 1
+        assert "today (25-Dec)" in notifs[0]["message"]
+
+    # 4. After window (Dec 26) -> user unread alert cleared
+    with freeze_time("2026-12-26"):
+        res = client.get(f"/notifications/?user_id={test_user.id}&unread_only=true")
+        assert res.status_code == 200
+        assert len(res.json()) == 0
+
+
+def test_second_half_and_gh_notifications(client, db_session):
+    """
+    Tests 16th-31st period (Jan 16-31 -> deadline Feb 10) and GH window (Feb 10-11):
+    - Regular user receives reminder on Feb 9 ("by tomorrow (10-Feb)") and Feb 10 ("today (10-Feb)")
+    - GH receives "Review & Finalize Newsletter" on Feb 10 and Feb 11
+    """
     with freeze_time("2026-01-16"):
-        res = client.get(f"/notifications/?user_id={test_user.id}&unread_only=true")
-        assert res.status_code == 200
-        notifs = res.json()
-        assert len(notifs) == 1
-        assert notifs[0]["title"] == "Newsletter Update Reminder"
-        assert "4 days left" in notifs[0]["message"]
-        assert "descriptions and photos" in notifs[0]["message"]
-
-    # 3. On Jan 19 (tomorrow is deadline) - should update existing row, not create duplicate
-    with freeze_time("2026-01-19"):
-        res = client.get(f"/notifications/?user_id={test_user.id}&unread_only=true")
-        assert res.status_code == 200
-        notifs = res.json()
-        assert len(notifs) == 1
-        assert "tomorrow" in notifs[0]["message"]
-
-        # Mark as read
-        notif_id = notifs[0]["id"]
-        read_res = client.put(f"/notifications/{notif_id}/read")
-        assert read_res.status_code == 200
-
-        # Unread count should now be 0
-        unread_res = client.get(f"/notifications/?user_id={test_user.id}&unread_only=true")
-        assert len(unread_res.json()) == 0
-
-
-def test_stage2_and_gh_finalization_notifications(client, db_session):
-    """
-    Tests Stage 2 (Feb 1 - Feb 5):
-    - Regular user receives "Final Newsletter Update" (deadline 05-Feb)
-    - Group Head receives "Review & Finalize Newsletter" (deadline is on 05-Feb)
-    - On Feb 6 (after deadline): Group Head message updates to "deadline was on 05-Feb"
-    """
-    with freeze_time("2026-01-01"):
         user = models.User(
             name="Reg User",
             email="reg@example.com",
@@ -88,36 +83,37 @@ def test_stage2_and_gh_finalization_notifications(client, db_session):
 
         period = models.NewsletterPeriod(
             group_name="SMC",
-            title="January 2026 Edition",
-            start_date=date(2026, 1, 1),
+            title="Jan 16 - Jan 31, 2026",
+            start_date=date(2026, 1, 16),
             end_date=date(2026, 1, 31),
             created_by=gh_user.id,
-            created_at=datetime(2026, 1, 1, 10, 0, 0),
+            created_at=datetime(2026, 1, 16, 10, 0, 0),
             edit=True,
         )
         db_session.add(period)
         db_session.commit()
 
-    # On Feb 1 (4 days left until Feb 5)
-    with freeze_time("2026-02-01"):
-        # Regular user
-        res_user = client.get(f"/notifications/?user_id={user.id}&unread_only=true")
-        notifs_user = res_user.json()
+    # Feb 9 -> User reminded, GH not yet reminded
+    with freeze_time("2026-02-09"):
+        notifs_user = client.get(f"/notifications/?user_id={user.id}&unread_only=true").json()
         assert len(notifs_user) == 1
-        assert notifs_user[0]["title"] == "Final Newsletter Update"
-        assert "4 days left" in notifs_user[0]["message"]
+        assert "by tomorrow (10-Feb)" in notifs_user[0]["message"]
 
-        # GH user
-        res_gh = client.get(f"/notifications/?user_id={gh_user.id}&unread_only=true")
-        notifs_gh = res_gh.json()
+        notifs_gh = client.get(f"/notifications/?user_id={gh_user.id}&unread_only=true").json()
+        assert len(notifs_gh) == 0
+
+    # Feb 10 -> Both User and GH notified
+    with freeze_time("2026-02-10"):
+        notifs_user = client.get(f"/notifications/?user_id={user.id}&unread_only=true").json()
+        assert len(notifs_user) == 1
+        assert "today (10-Feb)" in notifs_user[0]["message"]
+
+        notifs_gh = client.get(f"/notifications/?user_id={gh_user.id}&unread_only=true").json()
         assert len(notifs_gh) == 1
         assert notifs_gh[0]["title"] == "Review & Finalize Newsletter"
-        assert "is on 05-Feb" in notifs_gh[0]["message"]
-        assert "descriptions and photos" in notifs_gh[0]["message"]
+        assert "finalize the newsletter" in notifs_gh[0]["message"]
 
-    # On Feb 6 (after Feb 5 deadline)
-    with freeze_time("2026-02-06"):
-        res_gh = client.get(f"/notifications/?user_id={gh_user.id}&unread_only=true")
-        notifs_gh = res_gh.json()
+    # Feb 11 -> GH still notified
+    with freeze_time("2026-02-11"):
+        notifs_gh = client.get(f"/notifications/?user_id={gh_user.id}&unread_only=true").json()
         assert len(notifs_gh) == 1
-        assert "was on 05-Feb" in notifs_gh[0]["message"]
