@@ -32,6 +32,7 @@ const Login = () => {
   const [forgotStep, setForgotStep] = useState(1); // 1: Email, 2: OTP, 3: New Password, 4: Success
   const [forgotEmail, setForgotEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
+  const [resetToken, setResetToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [forgotLoading, setForgotLoading] = useState(false);
@@ -76,6 +77,7 @@ const Login = () => {
   const handleOpenForgotModal = () => {
     setForgotEmail(email || '');
     setOtpCode('');
+    setResetToken('');
     setNewPassword('');
     setConfirmPassword('');
     setForgotError('');
@@ -116,6 +118,7 @@ const Login = () => {
         email: forgotEmail,
         otp: otpCode.trim(),
       });
+      setResetToken(res.data?.reset_token || '');
       setForgotSuccess(res.data?.message || 'OTP verified successfully!');
       setForgotStep(3);
     } catch (err) {
@@ -141,7 +144,9 @@ const Login = () => {
       const res = await api.post('/users/update-password', {
         email: forgotEmail,
         new_password: newPassword,
+        reset_token: resetToken,
       });
+      setResetToken('');
       setForgotSuccess(res.data?.message || 'Password reset successfully!');
       setForgotStep(4);
     } catch (err) {

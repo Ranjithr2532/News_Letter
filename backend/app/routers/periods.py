@@ -18,6 +18,7 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
 from app.database import get_db
+from app.security import can_finalize_or_reopen, get_current_user, is_admin_or_editor
 from app import models, schemas
 from app.services import minio_service
 
@@ -45,7 +46,11 @@ def sanitize_header_filename(name: str) -> str:
 
 
 @router.post("/", response_model=schemas.PeriodRead)
-def create_period(payload: schemas.PeriodCreate, db: Session = Depends(get_db)):
+def create_period(
+    payload: schemas.PeriodCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     existing = (
         db.query(models.NewsletterPeriod)
         .filter(
@@ -80,7 +85,8 @@ def list_periods(
     from_year: Optional[int] = None,
     to_year: Optional[int] = None,
     all_years: Optional[bool] = False,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     query = db.query(models.NewsletterPeriod)
 
@@ -137,7 +143,8 @@ def list_periods(
 def list_period_years(
     group_name: Optional[str] = None,
     center: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     query = db.query(extract('year', models.NewsletterPeriod.start_date))
 
@@ -156,7 +163,11 @@ def list_period_years(
 
 
 @router.get("/{period_id}", response_model=schemas.PeriodRead)
-def get_period(period_id: int, db: Session = Depends(get_db)):
+def get_period(
+    period_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     period = db.query(models.NewsletterPeriod).filter(models.NewsletterPeriod.id == period_id).first()
     if not period:
         raise HTTPException(status_code=404, detail="Period not found")
@@ -164,7 +175,15 @@ def get_period(period_id: int, db: Session = Depends(get_db)):
 
 
 @router.put("/{period_id}", response_model=schemas.PeriodRead)
-def update_period(period_id: int, payload: schemas.PeriodUpdate, db: Session = Depends(get_db)):
+def update_period(
+    period_id: int,
+    payload: schemas.PeriodUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if not can_finalize_or_reopen(current_user):
+        raise HTTPException(status_code=403, detail="You do not have permission to update newsletter periods.")
+
     period = db.query(models.NewsletterPeriod).filter(models.NewsletterPeriod.id == period_id).first()
     if not period:
         raise HTTPException(status_code=404, detail="Period not found")
@@ -179,25 +198,18 @@ def update_period(period_id: int, payload: schemas.PeriodUpdate, db: Session = D
 
 
 @router.post("/{period_id}/finalize", response_model=schemas.PeriodRead)
-def finalize_period(period_id: int, user_id: Optional[int] = None, db: Session = Depends(get_db)):
+def finalize_period(
+    period_id: int,
+    user_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     period = db.query(models.NewsletterPeriod).filter(models.NewsletterPeriod.id == period_id).first()
     if not period:
         raise HTTPException(status_code=404, detail="Period not found")
 
-    if user_id:
-        user = db.query(models.User).filter(models.User.id == user_id).first()
-        if user:
-            role_lower = (user.role or "").lower()
-            is_allowed = (
-                any(r in role_lower for r in ("admin", "edit", "editor"))
-                or "gh" in role_lower
-                or "ch" in role_lower
-                or "group head" in role_lower
-                or "centre head" in role_lower
-                or "center head" in role_lower
-            )
-            if not is_allowed:
-                raise HTTPException(status_code=403, detail="Only Group Heads, Centre Heads, and Editors have permission to finalize newsletter periods.")
+    if not can_finalize_or_reopen(current_user):
+        raise HTTPException(status_code=403, detail="Only Group Heads, Centre Heads, and Editors have permission to finalize newsletter periods.")
 
     entry_count = (
         db.query(models.NewsletterEntry)
@@ -217,25 +229,18 @@ def finalize_period(period_id: int, user_id: Optional[int] = None, db: Session =
 
 
 @router.post("/{period_id}/reopen", response_model=schemas.PeriodRead)
-def reopen_period(period_id: int, user_id: Optional[int] = None, db: Session = Depends(get_db)):
+def reopen_period(
+    period_id: int,
+    user_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     period = db.query(models.NewsletterPeriod).filter(models.NewsletterPeriod.id == period_id).first()
     if not period:
         raise HTTPException(status_code=404, detail="Period not found")
 
-    if user_id:
-        user = db.query(models.User).filter(models.User.id == user_id).first()
-        if user:
-            role_lower = (user.role or "").lower()
-            is_allowed = (
-                any(r in role_lower for r in ("admin", "edit", "editor"))
-                or "gh" in role_lower
-                or "ch" in role_lower
-                or "group head" in role_lower
-                or "centre head" in role_lower
-                or "center head" in role_lower
-            )
-            if not is_allowed:
-                raise HTTPException(status_code=403, detail="Only Group Heads, Centre Heads, and Editors have permission to re-open newsletter periods.")
+    if not can_finalize_or_reopen(current_user):
+        raise HTTPException(status_code=403, detail="Only Group Heads, Centre Heads, and Editors have permission to re-open newsletter periods.")
 
     period.edit = True
     db.commit()
@@ -244,7 +249,14 @@ def reopen_period(period_id: int, user_id: Optional[int] = None, db: Session = D
 
 
 @router.delete("/{period_id}")
-def delete_period(period_id: int, db: Session = Depends(get_db)):
+def delete_period(
+    period_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if not is_admin_or_editor(current_user):
+        raise HTTPException(status_code=403, detail="Only Admins or Editors can delete newsletter periods.")
+
     period = db.query(models.NewsletterPeriod).filter(models.NewsletterPeriod.id == period_id).first()
     if not period:
         raise HTTPException(status_code=404, detail="Period not found")
@@ -490,6 +502,7 @@ def generate_center_combined_docx(
     category: Optional[str] = None,
     category_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     is_all = center is None or center.strip().lower() in ("all", "all centers", "", "undefined", "null")
     is_all_groups = group_name is None or group_name.strip().lower() in ("all", "all departments", "all groups", "", "undefined", "null")
@@ -712,7 +725,8 @@ def generate_docx(
     created_by: Optional[int] = None,
     category: Optional[str] = None,
     category_id: Optional[int] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     period = db.query(models.NewsletterPeriod).filter(models.NewsletterPeriod.id == period_id).first()
     if not period:
@@ -840,7 +854,13 @@ def generate_docx(
 
 
 @router.get("/{period_id}/categories/{category_id}/generate-docx")
-def generate_category_docx(period_id: int, category_id: int, created_by: Optional[int] = None, db: Session = Depends(get_db)):
+def generate_category_docx(
+    period_id: int,
+    category_id: int,
+    created_by: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     period = db.query(models.NewsletterPeriod).filter(models.NewsletterPeriod.id == period_id).first()
     if not period:
         raise HTTPException(status_code=404, detail="Period not found")
@@ -1020,7 +1040,12 @@ def ensure_all_periods_for_group(group_name: str, created_by: int, db: Session) 
 
 
 @router.post("/ensure-current", response_model=schemas.PeriodRead)
-def ensure_current_period(group_name: str, created_by: int, db: Session = Depends(get_db)):
+def ensure_current_period(
+    group_name: str,
+    created_by: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     """Auto-creates all missing half-month periods for this group up to today's current
     half-month period, ensuring continuous history across months without gaps."""
     today = date.today()
@@ -1033,11 +1058,16 @@ def ensure_current_period(group_name: str, created_by: int, db: Session = Depend
     if start.year != today.year or end.year != today.year:
         raise HTTPException(status_code=400, detail="Cannot create period outside current year")
 
-    return ensure_all_periods_for_group(group_name, created_by, db)
+    return ensure_all_periods_for_group(group_name, current_user.id, db)
 
 
 @router.post("/ensure-current-center", response_model=List[schemas.PeriodRead])
-def ensure_current_periods_for_center(center: str, created_by: int, db: Session = Depends(get_db)):
+def ensure_current_periods_for_center(
+    center: str,
+    created_by: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     """Auto-creates all missing half-month periods up to today for all departments/groups 
     under the given center, ensuring synchronized and gapless periods across all departments."""
     today = date.today()
@@ -1066,7 +1096,7 @@ def ensure_current_periods_for_center(center: str, created_by: int, db: Session 
     ensured_periods = []
 
     for group_name in center_groups:
-        # Find the GH for this group (if any) or fallback to created_by (e.g. CH)
+        # Find the GH for this group (if any) or fallback to current_user.id (e.g. CH)
         gh_user = (
             db.query(models.User)
             .filter(
@@ -1079,7 +1109,7 @@ def ensure_current_periods_for_center(center: str, created_by: int, db: Session 
             )
             .first()
         )
-        creator_id = gh_user.id if gh_user else created_by
+        creator_id = gh_user.id if gh_user else current_user.id
 
         current_p = ensure_all_periods_for_group(group_name, creator_id, db)
         if current_p:
@@ -1088,15 +1118,13 @@ def ensure_current_periods_for_center(center: str, created_by: int, db: Session 
     return ensured_periods
 
 
-@router.post("/ensure-half", response_model=schemas.PeriodRead)
-def ensure_specific_half(
+def _ensure_specific_half_internal(
     group_name: str,
     start_date: date,
     end_date: date,
     created_by: int,
-    db: Session = Depends(get_db),
+    db: Session,
 ):
-    """Auto-creates or retrieves a specific half-month period on demand."""
     if not group_name or group_name.strip().lower() in ("", "undefined", "null", "none"):
         raise HTTPException(status_code=400, detail="Invalid group name provided")
 
@@ -1127,13 +1155,27 @@ def ensure_specific_half(
     return new_period
 
 
+@router.post("/ensure-half", response_model=schemas.PeriodRead)
+def ensure_specific_half(
+    group_name: str,
+    start_date: date,
+    end_date: date,
+    created_by: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Auto-creates or retrieves a specific half-month period on demand."""
+    return _ensure_specific_half_internal(group_name, start_date, end_date, current_user.id, db)
+
+
 @router.post("/ensure-half-center", response_model=List[schemas.PeriodRead])
 def ensure_specific_half_center(
     center: str,
     start_date: date,
     end_date: date,
-    created_by: int,
+    created_by: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     """Auto-creates or retrieves specific half-month periods for all departments under a center."""
     if not center or center.strip().lower() in ("", "undefined", "null", "none"):
@@ -1164,14 +1206,18 @@ def ensure_specific_half_center(
             )
             .first()
         )
-        creator_id = gh_user.id if gh_user else created_by
-        p = ensure_specific_half(g_name, start_date, end_date, creator_id, db)
+        creator_id = gh_user.id if gh_user else current_user.id
+        p = _ensure_specific_half_internal(g_name, start_date, end_date, creator_id, db)
         ensured.append(p)
     return ensured
 
 
 @router.get("/{period_id}/contributors")
-def get_period_contributors(period_id: str, db: Session = Depends(get_db)):
+def get_period_contributors(
+    period_id: str,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     """Returns the list of members who actually contributed/created entries in this period."""
     p_ids = [int(p.strip()) for p in str(period_id).split(",") if p.strip().isdigit()]
     if not p_ids:

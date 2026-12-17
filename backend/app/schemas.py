@@ -22,6 +22,24 @@ class UserRead(BaseModel):
     type: Optional[str] = None
 
 
+class LoginResponse(UserRead):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str
+
+
+class TokenRefreshResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int
+
+
 class UserCreate(BaseModel):
     name: str
     email: EmailStr
@@ -56,6 +74,7 @@ class OTPVerification(BaseModel):
 class PasswordUpdateRequest(BaseModel):
     email: EmailStr
     new_password: str
+    reset_token: str
 
 
 # ---------- Category ----------
@@ -170,14 +189,14 @@ class EntryCreate(BaseModel):
     title: str
     description: Optional[str] = None
     display_order: int = 0
-    created_by: int
+    created_by: Optional[int] = None
 
 
 class EntryUpdate(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
     display_order: Optional[int] = None
-    updated_by: int
+    updated_by: Optional[int] = None
 
 
 class EntryRead(BaseModel):
