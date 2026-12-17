@@ -100,6 +100,23 @@ def test_rbac_permissions(client, test_user, db_session):
     db_session.add(gh_user)
     db_session.commit()
 
+    # Add an entry so GH can finalize the period
+    cat = models.CategoryStage(name="General Category", stage_number=1, is_active=True)
+    db_session.add(cat)
+    db_session.commit()
+
+    entry = models.NewsletterEntry(
+        period_id=period.id,
+        group_name=test_user.group,
+        category_id=cat.id,
+        title="RBAC Entry",
+        description="Entry for RBAC finalize check",
+        created_by=gh_user.id,
+        updated_by=gh_user.id,
+    )
+    db_session.add(entry)
+    db_session.commit()
+
     # GH finalizing -> 200 OK
     gh_fin_res = client.post(f"/periods/{period.id}/finalize?user_id={gh_user.id}")
     assert gh_fin_res.status_code == 200

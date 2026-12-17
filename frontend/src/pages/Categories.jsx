@@ -103,6 +103,7 @@ const Categories = () => {
   // Finalize Submissions modal state
   const [showFinalizeModal, setShowFinalizeModal] = useState(false);
   const [submittingFinalize, setSubmittingFinalize] = useState(false);
+  const [finalizeError, setFinalizeError] = useState('');
   const [showReopenModal, setShowReopenModal] = useState(false);
   const [submittingReopen, setSubmittingReopen] = useState(false);
 
@@ -116,7 +117,6 @@ const Categories = () => {
   const [selectedDeptFilter, setSelectedDeptFilter] = useState('all');
   const [previewEntries, setPreviewEntries] = useState([]);
   const [loadingPreviewData, setLoadingPreviewData] = useState(false);
-  const [downloadingPreviewDocx, setDownloadingPreviewDocx] = useState(false);
 
   // Group preview entries by Centre for Editor view
   const previewCenters = useMemo(() => {
@@ -766,14 +766,19 @@ const Categories = () => {
   const handleConfirmFinalize = async () => {
     const targetId = activePrimaryPeriodId || period?.id || periodId;
     if (!targetId) return;
+    if (allPeriodEntries.length === 0) {
+      setFinalizeError('You have not filled any data in any category for this period, so it cannot be finalized. Please add at least 1 entry first.');
+      return;
+    }
     setSubmittingFinalize(true);
+    setFinalizeError('');
     try {
       await api.post(`/periods/${targetId}/finalize`);
       setPeriod((prev) => (prev ? { ...prev, edit: false } : prev));
       setShowFinalizeModal(false);
     } catch (err) {
       console.error('Failed to finalize period:', err);
-      alert(err.response?.data?.detail || 'Failed to finalize newsletter.');
+      setFinalizeError(err.response?.data?.detail || 'Failed to finalize newsletter.');
     } finally {
       setSubmittingFinalize(false);
     }
@@ -913,79 +918,6 @@ const Categories = () => {
     } finally {
       setLoadingPreviewData(false);
       setLoadingContributors(false);
-    }
-  };
-
-  const handleDownloadFilteredPreview = async () => {
-    const activeContribId = canViewAll ? selectedContributorId : user?.id;
-    setDownloadingPreviewDocx(true);
-    try {
-      let url = '';
-      if (isEditor && period?.start_date && period?.end_date) {
-        const targetCenter = (selectedCenterFilter && selectedCenterFilter !== 'all') ? selectedCenterFilter : 'all';
-        url = `/periods/center/generate-combined-docx?center=${encodeURIComponent(targetCenter)}&start_date=${period.start_date}&end_date=${period.end_date}`;
-        if (previewCategory?.id) {
-          url += `&category_id=${previewCategory.id}`;
-        }
-      } else if (isCombinedMode && !previewCategory?.id && period?.start_date && period?.end_date) {
-        const targetCenter = user?.center || period?.center || 'all';
-        url = `/periods/center/generate-combined-docx?center=${encodeURIComponent(targetCenter)}&start_date=${period.start_date}&end_date=${period.end_date}`;
-      } else if (isCombinedMode && previewCategory?.id && period?.start_date && period?.end_date) {
-        const targetCenter = user?.center || period?.center || 'all';
-        url = `/periods/center/generate-combined-docx?center=${encodeURIComponent(targetCenter)}&start_date=${period.start_date}&end_date=${period.end_date}&category_id=${previewCategory.id}`;
-      } else {
-        url = previewCategory?.id
-          ? `/periods/${periodId}/categories/${previewCategory.id}/generate-docx`
-          : `/periods/${periodId}/generate-docx`;
-
-        if (activeContribId && activeContribId !== 'all') {
-          url += (url.includes('?') ? '&' : '?') + `created_by=${activeContribId}`;
-        }
-      }
-
-      const response = await api.get(url, { responseType: 'blob' });
-      const blob = new Blob([response.data], {
-        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      });
-      const urlBlob = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = urlBlob;
-      const rawBase = previewCategory?.name
-        ? `${previewCategory.name}_entries`
-        : (passedPeriodTitle || period?.title || `Newsletter_Period_${periodId}`);
-      const baseTitle = rawBase.replace(/[/\\?%*:|"<>]/g, '_').trim().replace(/\s+/g, '_');
-
-      let suffix = '';
-      if (isEditor && selectedCenterFilter && selectedCenterFilter !== 'all') {
-        suffix = `_${selectedCenterFilter.replace(/[/\\?%*:|"<>]/g, '_').trim().replace(/\s+/g, '_')}`;
-      } else if (!isEditor && activeContribId && activeContribId !== 'all') {
-        const found = contributors.find((c) => c.id === Number(activeContribId));
-        const foundName = canViewAll ? found?.name : (user?.name || 'My_Entries');
-        if (foundName) suffix = `_${foundName.replace(/[/\\?%*:|"<>]/g, '_').trim().replace(/\s+/g, '_')}`;
-      }
-      const filename = `${baseTitle}${suffix}.docx`;
-      link.setAttribute('download', filename);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(urlBlob);
-    } catch (err) {
-      console.error('Failed to download preview docx:', err);
-      let errorMsg = 'Failed to download document.';
-      if (err.response?.data instanceof Blob) {
-        try {
-          const text = await err.response.data.text();
-          const json = JSON.parse(text);
-          if (json.detail) errorMsg = json.detail;
-        } catch {
-          // ignore
-        }
-      } else if (err.response?.data?.detail) {
-        errorMsg = err.response.data.detail;
-      }
-      alert(errorMsg);
-    } finally {
-      setDownloadingPreviewDocx(false);
     }
   };
 
@@ -1144,7 +1076,10 @@ const Categories = () => {
           {isGhUser && period?.edit !== false && (
             <button
               type="button"
-              onClick={() => setShowFinalizeModal(true)}
+              onClick={() => {
+                setFinalizeError('');
+                setShowFinalizeModal(true);
+              }}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -3387,17 +3322,18 @@ const Categories = () => {
                                           <div
                                             key={photo.id}
                                             style={{
-                                              width: '100%',
+                                              width: 'fit-content',
                                               maxWidth: '540px',
                                               textAlign: 'center',
                                               cursor: 'pointer',
-                                              borderRadius: '8px',
+                                              borderRadius: '6px',
                                               overflow: 'hidden',
-                                              border: '1px solid #cbd5e1',
-                                              boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
-                                              backgroundColor: '#ffffff',
-                                              padding: '8px',
-                                              transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+                                              border: 'none',
+                                              boxShadow: 'none',
+                                              backgroundColor: 'transparent',
+                                              padding: 0,
+                                              margin: '0 auto',
+                                              transition: 'transform 0.15s ease',
                                             }}
                                             onClick={() => setPreviewPhoto({ url: photoUrl, name: photo.caption || photo.original_filename || 'Photo Preview', caption: photo.caption, raw: photo })}
                                             title="Click to view full size on big screen"
@@ -3409,8 +3345,10 @@ const Categories = () => {
                                               style={{
                                                 maxWidth: '100%',
                                                 maxHeight: '380px',
+                                                width: 'auto',
+                                                height: 'auto',
                                                 objectFit: 'contain',
-                                                borderRadius: '4px',
+                                                borderRadius: '6px',
                                                 display: 'block',
                                                 margin: '0 auto',
                                               }}
@@ -3468,67 +3406,6 @@ const Categories = () => {
                       ? `Showing ${previewEntries.length} entries from ${contributors.length} contributor(s)${previewCategory ? ` in ${previewCategory.name}` : ''}`
                       : `Showing entries for: ${contributors.find((c) => c.id === Number(selectedContributorId))?.name || 'Contributor'}${previewCategory ? ` in ${previewCategory.name}` : ''}`)
                     : `Showing your entries${previewCategory ? ` in ${previewCategory.name}` : ''}`}
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <button
-                  type="button"
-                  onClick={() => setShowPreviewModal(false)}
-                  style={{
-                    padding: '8px 16px',
-                    borderRadius: '8px',
-                    fontSize: '0.86rem',
-                    fontWeight: '600',
-                    backgroundColor: '#ffffff',
-                    color: '#475569',
-                    border: '1px solid #cbd5e1',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Close
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleDownloadFilteredPreview}
-                  disabled={downloadingPreviewDocx || (!isEditor && !selectedContributorId)}
-                  style={{
-                    padding: '8px 18px',
-                    borderRadius: '8px',
-                    fontSize: '0.86rem',
-                    fontWeight: '600',
-                    backgroundColor: (!isEditor && !selectedContributorId) ? '#94a3b8' : '#059669',
-                    color: '#ffffff',
-                    border: 'none',
-                    cursor: downloadingPreviewDocx || (!isEditor && !selectedContributorId) ? 'not-allowed' : 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    boxShadow: '0 2px 6px rgba(5,150,105,0.25)',
-                  }}
-                >
-                  {downloadingPreviewDocx ? (
-                    <>
-                      <IconLoader2 size={16} className="animate-spin" />
-                      <span>Generating Document...</span>
-                    </>
-                  ) : (
-                    <>
-                      <IconDownload size={16} />
-                      <span>
-                        {isEditor
-                          ? (selectedCenterFilter === 'all' || !selectedCenterFilter
-                            ? (previewCategory ? `Download ${previewCategory.name} (.docx)` : 'Download Full Newsletter (.docx)')
-                            : `Download ${selectedCenterFilter} Centre's Entries (.docx)`)
-                          : (selectedContributorId === 'all' || !selectedContributorId
-                            ? (previewCategory ? `Download ${previewCategory.name} (.docx)` : 'Download Full Newsletter (.docx)')
-                            : (canViewAll
-                              ? `Download ${contributors.find((c) => c.id === Number(selectedContributorId))?.name || 'Contributor'}'s Entries (.docx)`
-                              : 'Download (.docx)'))}
-                      </span>
-                    </>
-                  )}
-                </button>
               </div>
             </div>
           </div>
@@ -3825,167 +3702,187 @@ const Categories = () => {
       )}
 
       {/* Finalize Newsletter Confirmation Modal (matching clean delete modal style) */}
-      {showFinalizeModal && (
-        <div
-          className="modal-backdrop"
-          onClick={() => !submittingFinalize && setShowFinalizeModal(false)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.65)',
-            backdropFilter: 'blur(5px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 10001,
-            padding: '16px',
-          }}
-        >
+      {showFinalizeModal && (() => {
+        const hasNoEntries = allPeriodEntries.length === 0;
+        const isBlocked = hasNoEntries || Boolean(finalizeError);
+        const blockMessage =
+          finalizeError ||
+          'You have not filled any data in any category for this period, so it cannot be finalized. Please add at least 1 entry first.';
+
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="finalize-modal-card"
+            className="modal-backdrop"
+            onClick={() => !submittingFinalize && setShowFinalizeModal(false)}
             style={{
-              position: 'relative',
-              width: '100%',
-              maxWidth: '430px',
-              backgroundColor: '#ffffff',
-              padding: '24px',
-              borderRadius: '18px',
-              border: '1px solid #e2e8f0',
-              boxShadow: '0 20px 40px -8px rgba(0, 0, 0, 0.22), 0 0 1px 1px rgba(0,0,0,0.06)',
-              boxSizing: 'border-box',
-              animation: 'profilePopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1)',
-              textAlign: 'center',
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(15, 23, 42, 0.65)',
+              backdropFilter: 'blur(5px)',
               display: 'flex',
-              flexDirection: 'column',
               alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 10001,
+              padding: '16px',
             }}
           >
-            {/* Green Check Icon Badge */}
             <div
+              onClick={(e) => e.stopPropagation()}
+              className="finalize-modal-card"
               style={{
-                width: '52px',
-                height: '52px',
-                borderRadius: '50%',
-                backgroundColor: '#ecfdf5',
-                border: '1px solid #a7f3d0',
-                color: '#059669',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                marginBottom: '16px',
-              }}
-            >
-              <IconCheck size={28} strokeWidth={2.4} />
-            </div>
-
-            {/* Title */}
-            <h3
-              style={{
-                margin: '0 0 10px 0',
-                color: '#0f172a',
-                fontSize: '1.25rem',
-                fontWeight: '700',
-              }}
-            >
-              Finalize Submissions
-            </h3>
-
-            {/* Message */}
-            <p
-              style={{
-                margin: '0 0 24px 0',
-                color: '#1e293b',
-                fontSize: '0.94rem',
-                fontWeight: '500',
-                lineHeight: '1.55',
-                padding: '0 8px',
-              }}
-            >
-              Please check your department entries in <strong style={{ color: '#0f172a', fontWeight: '700' }}>Preview Newsletter</strong> before finalizing. Once finalized, editing will be closed and entries cannot be modified.
-            </p>
-
-            {/* Action Buttons */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '12px',
+                position: 'relative',
                 width: '100%',
+                maxWidth: '430px',
+                backgroundColor: '#ffffff',
+                padding: '24px',
+                borderRadius: '18px',
+                border: '1px solid #e2e8f0',
+                boxShadow: '0 20px 40px -8px rgba(0, 0, 0, 0.22), 0 0 1px 1px rgba(0,0,0,0.06)',
+                boxSizing: 'border-box',
+                animation: 'profilePopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1)',
+                textAlign: 'center',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
               }}
             >
-              <button
-                type="button"
-                onClick={() => setShowFinalizeModal(false)}
-                disabled={submittingFinalize}
+              {/* Icon Badge */}
+              <div
                 style={{
-                  flex: '1',
-                  padding: '10px 18px',
-                  borderRadius: '10px',
-                  border: '1.5px solid #cbd5e1',
-                  backgroundColor: '#f8fafc',
-                  color: '#334155',
-                  fontSize: '0.9rem',
-                  fontWeight: '600',
-                  cursor: submittingFinalize ? 'not-allowed' : 'pointer',
-                  transition: 'all 0.15s ease',
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.backgroundColor = '#f1f5f9';
-                  e.currentTarget.style.borderColor = '#94a3b8';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = '#f8fafc';
-                  e.currentTarget.style.borderColor = '#cbd5e1';
-                }}
-              >
-                Cancel
-              </button>
-
-              <button
-                type="button"
-                onClick={handleConfirmFinalize}
-                disabled={submittingFinalize}
-                style={{
-                  flex: '1',
-                  padding: '10px 18px',
-                  borderRadius: '10px',
-                  border: 'none',
-                  background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
-                  color: '#ffffff',
-                  fontSize: '0.9rem',
-                  fontWeight: '700',
-                  cursor: submittingFinalize ? 'not-allowed' : 'pointer',
-                  boxShadow: '0 2px 10px rgba(5, 150, 105, 0.3)',
-                  transition: 'all 0.15s ease',
+                  width: '52px',
+                  height: '52px',
+                  borderRadius: '50%',
+                  backgroundColor: isBlocked ? '#fef3c7' : '#ecfdf5',
+                  border: isBlocked ? '1px solid #fde68a' : '1px solid #a7f3d0',
+                  color: isBlocked ? '#d97706' : '#059669',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '6px',
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.filter = 'brightness(1.08)';
-                  e.currentTarget.style.transform = 'translateY(-1px)';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.filter = 'none';
-                  e.currentTarget.style.transform = 'translateY(0)';
+                  marginBottom: '16px',
                 }}
               >
-                {submittingFinalize ? (
-                  <>
-                    <IconLoader2 size={16} className="animate-spin" />
-                    <span>Finalizing...</span>
-                  </>
+                {isBlocked ? (
+                  <IconAlertTriangle size={28} strokeWidth={2.4} />
                 ) : (
-                  <span>Confirm Finalize</span>
+                  <IconCheck size={28} strokeWidth={2.4} />
                 )}
-              </button>
+              </div>
+
+              {/* Title */}
+              <h3
+                style={{
+                  margin: '0 0 10px 0',
+                  color: '#0f172a',
+                  fontSize: '1.25rem',
+                  fontWeight: '700',
+                }}
+              >
+                {isBlocked ? 'Cannot Finalize Submissions' : 'Finalize Submissions'}
+              </h3>
+
+              {/* Message */}
+              <p
+                style={{
+                  margin: '0 0 24px 0',
+                  color: isBlocked ? '#92400e' : '#1e293b',
+                  fontSize: '0.94rem',
+                  fontWeight: '500',
+                  lineHeight: '1.55',
+                  padding: '0 8px',
+                }}
+              >
+                {isBlocked ? (
+                  blockMessage
+                ) : (
+                  <>
+                    Please check your department entries in <strong style={{ color: '#0f172a', fontWeight: '700' }}>Preview Newsletter</strong> before finalizing. Once finalized, editing will be closed and entries cannot be modified.
+                  </>
+                )}
+              </p>
+
+              {/* Action Buttons */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '12px',
+                  width: '100%',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setShowFinalizeModal(false)}
+                  disabled={submittingFinalize}
+                  style={{
+                    flex: '1',
+                    padding: '10px 18px',
+                    borderRadius: '10px',
+                    border: '1.5px solid #cbd5e1',
+                    backgroundColor: '#f8fafc',
+                    color: '#334155',
+                    fontSize: '0.9rem',
+                    fontWeight: '600',
+                    cursor: submittingFinalize ? 'not-allowed' : 'pointer',
+                    transition: 'all 0.15s ease',
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = '#f1f5f9';
+                    e.currentTarget.style.borderColor = '#94a3b8';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = '#f8fafc';
+                    e.currentTarget.style.borderColor = '#cbd5e1';
+                  }}
+                >
+                  {isBlocked ? 'OK, Got it' : 'Cancel'}
+                </button>
+
+                {!isBlocked && (
+                  <button
+                    type="button"
+                    onClick={handleConfirmFinalize}
+                    disabled={submittingFinalize}
+                    style={{
+                      flex: '1',
+                      padding: '10px 18px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                      color: '#ffffff',
+                      fontSize: '0.9rem',
+                      fontWeight: '700',
+                      cursor: submittingFinalize ? 'not-allowed' : 'pointer',
+                      boxShadow: '0 2px 10px rgba(5, 150, 105, 0.3)',
+                      transition: 'all 0.15s ease',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                    }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.filter = 'brightness(1.08)';
+                      e.currentTarget.style.transform = 'translateY(-1px)';
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.filter = 'none';
+                      e.currentTarget.style.transform = 'translateY(0)';
+                    }}
+                  >
+                    {submittingFinalize ? (
+                      <>
+                        <IconLoader2 size={16} className="animate-spin" />
+                        <span>Finalizing...</span>
+                      </>
+                    ) : (
+                      <span>Confirm Finalize</span>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Re-open Submissions Confirmation Modal */}
       {showReopenModal && (

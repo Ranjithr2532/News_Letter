@@ -5360,17 +5360,18 @@ const Periods = () => {
                                                 <div
                                                   key={photo.id || pIdx}
                                                   style={{
-                                                    width: '100%',
+                                                    width: 'fit-content',
                                                     maxWidth: '560px',
                                                     textAlign: 'center',
                                                     cursor: 'pointer',
-                                                    borderRadius: '8px',
+                                                    borderRadius: '6px',
                                                     overflow: 'hidden',
-                                                    border: '1px solid #cbd5e1',
-                                                    boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
-                                                    backgroundColor: '#ffffff',
-                                                    padding: '8px',
-                                                    transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+                                                    border: 'none',
+                                                    boxShadow: 'none',
+                                                    backgroundColor: 'transparent',
+                                                    padding: 0,
+                                                    margin: '0 auto',
+                                                    transition: 'transform 0.15s ease',
                                                   }}
                                                   onClick={() => setPreviewPhoto({ url: photoUrl, name: photo.file_name || 'Photo Preview', raw: photo })}
                                                   title="Click to view full size on big screen"
@@ -5382,8 +5383,10 @@ const Periods = () => {
                                                     style={{
                                                       maxWidth: '100%',
                                                       maxHeight: '380px',
+                                                      width: 'auto',
+                                                      height: 'auto',
                                                       objectFit: 'contain',
-                                                      borderRadius: '4px',
+                                                      borderRadius: '6px',
                                                       display: 'block',
                                                       margin: '0 auto',
                                                     }}

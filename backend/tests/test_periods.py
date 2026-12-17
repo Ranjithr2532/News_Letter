@@ -326,13 +326,35 @@ def test_admin_all_centers_downloads(client, test_user, db_session):
 # ============================================================================
 # TEST 6: Finalize and Re-open Period
 # ============================================================================
-def test_finalize_and_reopen_period(client, test_user):
+def test_finalize_and_reopen_period(client, test_user, db_session):
     with freeze_time("2026-09-10"):
         res = client.post(
             f"/periods/ensure-current?group_name={test_user.group_name}&created_by={test_user.id}"
         )
         assert res.status_code == 200
         period_id = res.json()["id"]
+
+        # 0. Attempting to finalize with 0 entries -> 400 Bad Request
+        empty_fin_res = client.post(f"/periods/{period_id}/finalize")
+        assert empty_fin_res.status_code == 400
+        assert "not filled any data" in empty_fin_res.json()["detail"].lower()
+
+        # Add at least 1 entry so the period can be finalized
+        cat = models.CategoryStage(name="R&D Highlights", stage_number=1, is_active=True)
+        db_session.add(cat)
+        db_session.commit()
+
+        entry = models.NewsletterEntry(
+            period_id=period_id,
+            group_name=test_user.group_name,
+            category_id=cat.id,
+            title="Test Entry",
+            description="Sample entry before finalize",
+            created_by=test_user.id,
+            updated_by=test_user.id,
+        )
+        db_session.add(entry)
+        db_session.commit()
 
         # 1. Finalize period -> edit should become False
         fin_res = client.post(f"/periods/{period_id}/finalize")

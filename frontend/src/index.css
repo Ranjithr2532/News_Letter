@@ -1980,6 +1980,13 @@ body {
 }
 
 
+.unified-filter-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
 /* Primary Export DOCX Button (Formal Govt Theme) */
 .filter-export-btn {
   display: inline-flex;

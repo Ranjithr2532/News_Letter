@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from PIL import Image
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
 from app.database import get_db
@@ -198,6 +199,17 @@ def finalize_period(period_id: int, user_id: Optional[int] = None, db: Session =
             if not is_allowed:
                 raise HTTPException(status_code=403, detail="Only Group Heads, Centre Heads, and Editors have permission to finalize newsletter periods.")
 
+    entry_count = (
+        db.query(models.NewsletterEntry)
+        .filter(models.NewsletterEntry.period_id == period_id)
+        .count()
+    )
+    if entry_count == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="You have not filled any data in any category for this period, so it cannot be finalized. Please add at least 1 entry first.",
+        )
+
     period.edit = False
     db.commit()
     db.refresh(period)
@@ -241,17 +253,81 @@ def delete_period(period_id: int, db: Session = Depends(get_db)):
     return {"detail": "Period deleted"}
 
 
+DOC_FONT_NAME = "Times New Roman"
+DOC_TEXT_COLOR = RGBColor(0, 0, 0)
+
+
+def _set_run_font(run, size_pt: float = 12, bold: Optional[bool] = None, italic: Optional[bool] = None):
+    """Applies Times New Roman font and uniform black color across all Word font slots."""
+    run.font.name = DOC_FONT_NAME
+    run.font.size = Pt(size_pt)
+    run.font.color.rgb = DOC_TEXT_COLOR
+    if bold is not None:
+        run.bold = bold
+    if italic is not None:
+        run.italic = italic
+    r_pr = run._element.get_or_add_rPr()
+    r_fonts = r_pr.get_or_add_rFonts()
+    for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+        r_fonts.set(qn(attr), DOC_FONT_NAME)
+
+
+def _init_newsletter_doc(header_title: str) -> Document:
+    """Creates a clean Word document using Times New Roman, single black color, and uniform margins."""
+    doc = Document()
+
+    for style_name in ("Normal", "Header"):
+        if style_name in doc.styles:
+            st = doc.styles[style_name]
+            st.font.name = DOC_FONT_NAME
+            st.font.size = Pt(12 if style_name == "Normal" else 10)
+            st.font.color.rgb = DOC_TEXT_COLOR
+            r_pr = st.element.get_or_add_rPr()
+            r_fonts = r_pr.get_or_add_rFonts()
+            for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+                r_fonts.set(qn(attr), DOC_FONT_NAME)
+
+    section = doc.sections[0]
+    section.top_margin = Inches(0.8)
+    section.bottom_margin = Inches(0.8)
+    section.left_margin = Inches(0.85)
+    section.right_margin = Inches(0.85)
+
+    header = section.header
+    header_p = header.paragraphs[0]
+    header_p.clear()
+    header_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    header_run = header_p.add_run(header_title)
+    _set_run_font(header_run, size_pt=10)
+
+    return doc
+
+
 def _append_entry_to_doc(doc: Document, entry, number_str: str):
+    clean_title = re.sub(r"[ \t]+", " ", (entry.title or "").strip())
     entry_p = doc.add_paragraph()
-    entry_run = entry_p.add_run(f"   {number_str} {entry.title}")
-    entry_run.bold = True
-    entry_run.font.size = Pt(12)
-    entry_run.font.color.rgb = RGBColor(15, 23, 42)
+    entry_p.paragraph_format.left_indent = Inches(0.25)
+    entry_p.paragraph_format.space_before = Pt(6)
+    entry_p.paragraph_format.space_after = Pt(4)
+    entry_p.paragraph_format.keep_with_next = True
+    entry_run = entry_p.add_run(f"{number_str} {clean_title}")
+    _set_run_font(entry_run, size_pt=12, bold=True)
 
     if entry.description:
-        desc_p = doc.add_paragraph(f"      {entry.description}")
-        for r in desc_p.runs:
-            r.font.color.rgb = RGBColor(51, 65, 85)
+        desc_lines = [
+            re.sub(r"[ \t]+", " ", line).strip()
+            for line in entry.description.splitlines()
+        ]
+        desc_lines = [line for line in desc_lines if line]
+        for idx, line in enumerate(desc_lines):
+            desc_p = doc.add_paragraph()
+            desc_p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            desc_p.paragraph_format.left_indent = Inches(0.45)
+            desc_p.paragraph_format.line_spacing = 1.15
+            desc_p.paragraph_format.space_before = Pt(0)
+            desc_p.paragraph_format.space_after = Pt(6 if idx == len(desc_lines) - 1 else 4)
+            desc_run = desc_p.add_run(line)
+            _set_run_font(desc_run, size_pt=12)
 
     for photo in getattr(entry, "photos", []):
         if not photo.file_path:
@@ -261,11 +337,16 @@ def _append_entry_to_doc(doc: Document, entry, number_str: str):
 
         if img_bytes:
             try:
+                has_caption = bool(getattr(photo, "caption", None) and photo.caption.strip())
                 img_p = doc.add_paragraph()
                 img_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                img_p.paragraph_format.space_before = Pt(4)
+                img_p.paragraph_format.space_after = Pt(2 if has_caption else 8)
+                if has_caption:
+                    img_p.paragraph_format.keep_with_next = True
 
                 # Preserve 100% of original image without any cropping
-                max_w_in, max_h_in = 5.2, 5.8
+                max_w_in, max_h_in = 5.0, 4.0
 
                 with Image.open(io.BytesIO(img_bytes)) as img:
                     if img.mode in ("RGBA", "P"):
@@ -274,11 +355,9 @@ def _append_entry_to_doc(doc: Document, entry, number_str: str):
                     if w > 0 and h > 0:
                         aspect = w / h
                         if aspect >= (max_w_in / max_h_in):
-                            # Landscape or wide image: bounded by max width
                             final_w_in = max_w_in
                             final_h_in = round(max_w_in / aspect, 2)
                         else:
-                            # Portrait or tall document page: bounded by max height
                             final_h_in = max_h_in
                             final_w_in = round(max_h_in * aspect, 2)
 
@@ -286,34 +365,53 @@ def _append_entry_to_doc(doc: Document, entry, number_str: str):
                         img.save(img_buf, format="JPEG", quality=95)
                         img_buf.seek(0)
                         img_p.add_run().add_picture(img_buf, width=Inches(final_w_in), height=Inches(final_h_in))
-                        if hasattr(photo, "caption") and photo.caption and photo.caption.strip():
+                        if has_caption:
                             caption_p = doc.add_paragraph()
                             caption_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                             caption_p.paragraph_format.space_before = Pt(2)
-                            caption_p.paragraph_format.space_after = Pt(6)
+                            caption_p.paragraph_format.space_after = Pt(8)
                             cap_run = caption_p.add_run(f"Figure: {photo.caption.strip()}")
-                            cap_run.font.name = "Calibri"
-                            cap_run.font.size = Pt(9.5)
-                            cap_run.font.italic = True
-                            cap_run.font.color.rgb = RGBColor(71, 85, 105)
+                            _set_run_font(cap_run, size_pt=10, italic=True)
             except Exception as e:
                 print(f"Error inserting picture {photo.file_path}: {e}")
 
-    doc.add_paragraph("")  # spacing
+
+def _populate_categories_into_doc(doc: Document, cat_items: list, empty_message: str):
+    """Renders numbered categories and entries cleanly into the initialized Word document."""
+    cat_counter = 1
+    total_entries_count = 0
+
+    for cat_item in cat_items:
+        cat_name = cat_item.get("category_name", "General Activities")
+        entries = cat_item.get("entries", [])
+        if not entries:
+            continue
+
+        cat_p = doc.add_paragraph()
+        cat_p.paragraph_format.left_indent = Inches(0)
+        cat_p.paragraph_format.space_before = Pt(4 if cat_counter == 1 else 14)
+        cat_p.paragraph_format.space_after = Pt(6)
+        cat_p.paragraph_format.keep_with_next = True
+        cat_run = cat_p.add_run(f"{cat_counter}. {cat_name.strip().upper()}")
+        _set_run_font(cat_run, size_pt=13, bold=True)
+
+        entry_sub_counter = 1
+        for entry in entries:
+            _append_entry_to_doc(doc, entry, f"{cat_counter}.{entry_sub_counter}")
+            entry_sub_counter += 1
+            total_entries_count += 1
+
+        cat_counter += 1
+
+    if total_entries_count == 0:
+        empty_p = doc.add_paragraph()
+        empty_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        empty_run = empty_p.add_run(empty_message)
+        _set_run_font(empty_run, size_pt=12, italic=True)
 
 
 def build_newsletter_docx(period_title: str, categories_data_or_entries: list) -> Document:
-    doc = Document()
-
-    # 1. Word Header for ALL pages
-    section = doc.sections[0]
-    header = section.header
-    header_p = header.paragraphs[0]
-    header_p.text = period_title
-    for r in header_p.runs:
-        r.font.name = "Calibri"
-        r.font.size = Pt(10)
-        r.font.color.rgb = RGBColor(100, 116, 139)
+    doc = _init_newsletter_doc(period_title)
 
     # Determine input format
     if categories_data_or_entries and isinstance(categories_data_or_entries[0], dict):
@@ -333,37 +431,11 @@ def build_newsletter_docx(period_title: str, categories_data_or_entries: list) -
             grouped[c_name].append(entry)
         cat_items = [{"category_name": k, "entries": v} for k, v in grouped.items()]
 
-    cat_counter = 1
-    total_entries_count = 0
-
-    for cat_item in cat_items:
-        cat_name = cat_item["category_name"]
-        entries = cat_item["entries"]
-        if not entries:
-            continue
-
-        cat_p = doc.add_paragraph()
-        cat_run = cat_p.add_run(f"{cat_counter}. {cat_name.upper()}")
-        cat_run.bold = True
-        cat_run.font.size = Pt(14)
-        cat_run.font.color.rgb = RGBColor(30, 58, 138)
-
-        entry_sub_counter = 1
-        for entry in entries:
-            _append_entry_to_doc(doc, entry, f"{cat_counter}.{entry_sub_counter}")
-            entry_sub_counter += 1
-            total_entries_count += 1
-
-        cat_counter += 1
-        doc.add_paragraph("")
-
-    if total_entries_count == 0:
-        empty_p = doc.add_paragraph()
-        empty_run = empty_p.add_run("No newsletter activity entries recorded for this period.")
-        empty_run.italic = True
-        empty_run.font.color.rgb = RGBColor(148, 163, 184)
-        empty_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-
+    _populate_categories_into_doc(
+        doc,
+        cat_items,
+        "No newsletter activity entries recorded for this period.",
+    )
     return doc
 
 
@@ -375,8 +447,6 @@ def build_combined_center_docx(
     group_name: Optional[str] = None,
     category_name: Optional[str] = None,
 ) -> Document:
-    doc = Document()
-
     # Determine header & main title text
     cat_suffix = f" - {category_name.upper()}" if category_name and category_name.strip().lower() not in ("all", "all categories", "undefined", "null", "") else ""
     if is_all_centers:
@@ -386,15 +456,7 @@ def build_combined_center_docx(
     else:
         title_text = f"The Science of Making - {center_name}{cat_suffix} - Event Details from {period_label}"
 
-    # 1. Word Header for ALL pages
-    section = doc.sections[0]
-    header = section.header
-    header_p = header.paragraphs[0]
-    header_p.text = title_text
-    for r in header_p.runs:
-        r.font.name = "Calibri"
-        r.font.size = Pt(10)
-        r.font.color.rgb = RGBColor(100, 116, 139)
+    doc = _init_newsletter_doc(title_text)
 
     # Backward compatibility if dict passed
     if isinstance(categories_data, dict):
@@ -406,37 +468,11 @@ def build_combined_center_docx(
                 cat_items.append({"category_name": k, "entries": v})
         categories_data = cat_items
 
-    cat_counter = 1
-    total_entries_count = 0
-
-    for cat_item in categories_data:
-        cat_name = cat_item.get("category_name", "General Activities")
-        entries = cat_item.get("entries", [])
-        if not entries:
-            continue
-
-        cat_p = doc.add_paragraph()
-        cat_run = cat_p.add_run(f"{cat_counter}. {cat_name.upper()}")
-        cat_run.bold = True
-        cat_run.font.size = Pt(15)
-        cat_run.font.color.rgb = RGBColor(30, 58, 138)
-
-        entry_sub_counter = 1
-        for entry in entries:
-            _append_entry_to_doc(doc, entry, f"{cat_counter}.{entry_sub_counter}")
-            entry_sub_counter += 1
-            total_entries_count += 1
-
-        cat_counter += 1
-        doc.add_paragraph("")
-
-    if total_entries_count == 0:
-        empty_p = doc.add_paragraph()
-        empty_run = empty_p.add_run("No newsletter activity entries recorded for this selection.")
-        empty_run.italic = True
-        empty_run.font.color.rgb = RGBColor(100, 116, 139)
-        empty_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-
+    _populate_categories_into_doc(
+        doc,
+        categories_data,
+        "No newsletter activity entries recorded for this selection.",
+    )
     return doc
 
 
