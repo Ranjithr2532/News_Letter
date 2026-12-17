@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/api';
+import Particles from '../components/Particles';
 import { useUser, isDualRoleUser } from '../context/UserContext';
 import {
   IconLock,
@@ -42,13 +43,20 @@ const Login = () => {
   const { login } = useUser();
   const navigate = useNavigate();
 
+  const normalizeEmail = (value) => {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    return trimmed.includes('@') ? trimmed : `${trimmed}@cmti.res.in`;
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setLoading(true);
 
     try {
-      const response = await api.post('/users/login', { email, password });
+      const resolvedEmail = normalizeEmail(email);
+      const response = await api.post('/users/login', { email: resolvedEmail, password });
       const userData = response.data;
       if (isDualRoleUser(userData.role)) {
         setDualRoleUser(userData);
@@ -88,14 +96,15 @@ const Login = () => {
 
   const handleRequestOtp = async (e) => {
     e.preventDefault();
-    if (!forgotEmail) {
-      setForgotError('Please enter your registered email address.');
+    const resolvedForgotEmail = normalizeEmail(forgotEmail);
+    if (!resolvedForgotEmail) {
+      setForgotError('Please enter your registered name or email address.');
       return;
     }
     setForgotError('');
     setForgotLoading(true);
     try {
-      const res = await api.post('/users/request-otp', { email: forgotEmail });
+      const res = await api.post('/users/request-otp', { email: resolvedForgotEmail });
       setForgotSuccess(res.data?.message || 'OTP sent successfully to your email!');
       setForgotStep(2);
     } catch (err) {
@@ -115,7 +124,7 @@ const Login = () => {
     setForgotLoading(true);
     try {
       const res = await api.post('/users/verify-otp', {
-        email: forgotEmail,
+        email: normalizeEmail(forgotEmail),
         otp: otpCode.trim(),
       });
       setResetToken(res.data?.reset_token || '');
@@ -142,7 +151,7 @@ const Login = () => {
     setForgotLoading(true);
     try {
       const res = await api.post('/users/update-password', {
-        email: forgotEmail,
+        email: normalizeEmail(forgotEmail),
         new_password: newPassword,
         reset_token: resetToken,
       });
@@ -157,36 +166,69 @@ const Login = () => {
   };
 
   return (
-    <div className="login-screen-split">
-      {/* Left 55% Visual Hero Panel */}
-      <div className="login-panel-visual">
-        <div className="login-visual-container">
-          {/* Top Institutional Header */}
-          <div className="login-masthead">
-            <h1 className="masthead-title">
-              Central Manufacturing Technology Institute
-            </h1>
-            <p className="masthead-sub">
-              An Autonomous R&D Institute under Ministry of Heavy Industries, Govt. of India
-            </p>
-          </div>
+    <div
+      style={{
+        position: 'relative',
+        width: '100%',
+        minHeight: '100vh',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '24px',
+        boxSizing: 'border-box',
+        overflow: 'hidden',
+        background: 'linear-gradient(165deg, #254470 0%, #1a3a6b 40%, #0f2245 100%)',
+      }}
+    >
+      <Particles
+        particleColors={['#ffffff']}
+        particleCount={200}
+        particleSpread={10}
+        speed={0.1}
+        particleBaseSize={100}
+        glow={0.5}
+        twinkle={0.3}
+        moveParticlesOnHover
+        hoverEffect="parallax"
+        style={{ position: 'absolute', inset: 0 }}
+      />
 
-          {/* Center Image Frame with Ambient Glow */}
-          <div className="login-image-glow-wrapper">
-            <div className="login-image-frame">
-              <img
-                src="/science making.png"
-                alt="The Science of Making - CMTI"
-                className="login-hero-img"
-              />
-            </div>
-          </div>
+      {/* Centered Masthead + Login Card */}
+      <div
+        style={{
+          position: 'relative',
+          zIndex: 1,
+          width: '100%',
+          maxWidth: '440px',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '20px',
+        }}
+      >
+        <div className="login-masthead" style={{ textAlign: 'center' }}>
+          <h1 className="masthead-title">
+            Central Manufacturing Technology Institute
+          </h1>
+          <p className="masthead-sub">
+            An Autonomous R&D Institute under Ministry of Heavy Industries, Govt. of India
+          </p>
         </div>
-      </div>
 
-      {/* Right 45% Login Form Panel */}
-      <div className="login-panel-form">
-        <div className="login-form-inner">
+        <div
+          className="login-panel-form"
+          style={{
+            flex: 'none',
+            width: '100%',
+            height: 'auto',
+            maxHeight: 'none',
+            borderRadius: '20px',
+            padding: '32px 32px 24px',
+            boxShadow: '0 24px 60px rgba(5, 15, 35, 0.45)',
+          }}
+        >
+          <div className="login-form-inner">
           <div className="login-form-header">
             <div className="login-logo-wrapper">
               <img
@@ -196,21 +238,40 @@ const Login = () => {
               />
             </div>
             <h2>Login</h2>
+            <p className="login-subtitle">CMTI Newsletter Entry Software</p>
           </div>
 
           {error && <div className="error-message">{error}</div>}
 
           <form onSubmit={handleSubmit}>
             <div className="form-group">
-              <label htmlFor="email">Email Address</label>
-              <input
-                id="email"
-                type="email"
-                placeholder="Enter your email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
+              <label htmlFor="email">Username / Email</label>
+              <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                <input
+                  id="email"
+                  type="text"
+                  placeholder="Enter email name or full email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  style={{ paddingRight: !email.includes('@') ? '115px' : undefined }}
+                  required
+                />
+                {!email.includes('@') && (
+                  <span
+                    style={{
+                      position: 'absolute',
+                      right: '12px',
+                      fontSize: '0.82rem',
+                      fontWeight: '600',
+                      color: '#64748b',
+                      pointerEvents: 'none',
+                      userSelect: 'none',
+                    }}
+                  >
+                    @cmti.res.in
+                  </span>
+                )}
+              </div>
             </div>
             <div className="form-group">
               <label htmlFor="password">Password</label>
@@ -260,6 +321,7 @@ const Login = () => {
 
           <div className="login-footer-institutional">
             © CMTI Bengaluru • All Rights Reserved
+          </div>
           </div>
         </div>
       </div>
@@ -483,8 +545,8 @@ const Login = () => {
                 Reset Password
               </h3>
               <p className="login-modal-sub" style={{ fontSize: '0.85rem', margin: 0 }}>
-                {forgotStep === 1 && 'Enter your registered email to receive a 6-digit OTP.'}
-                {forgotStep === 2 && `Enter the 6-digit OTP sent to ${forgotEmail}.`}
+                {forgotStep === 1 && 'Enter your registered name or email to receive a 6-digit OTP.'}
+                {forgotStep === 2 && `Enter the 6-digit OTP sent to ${normalizeEmail(forgotEmail)}.`}
                 {forgotStep === 3 && 'Enter your new password below.'}
                 {forgotStep === 4 && 'Your password has been reset successfully!'}
               </p>
@@ -513,14 +575,14 @@ const Login = () => {
               <form onSubmit={handleRequestOtp}>
                 <div style={{ marginBottom: '16px' }}>
                   <label style={{ display: 'block', fontSize: '0.84rem', fontWeight: '700', color: '#334155', marginBottom: '6px' }}>
-                    Email Address
+                    Username / Email Address
                   </label>
                   <div style={{ position: 'relative' }}>
                     <input
-                      type="email"
+                      type="text"
                       value={forgotEmail}
                       onChange={(e) => setForgotEmail(e.target.value)}
-                      placeholder="e.g. yourname@cmti.res.in"
+                      placeholder="e.g. yourname or yourname@cmti.res.in"
                       required
                       style={{
                         width: '100%',
