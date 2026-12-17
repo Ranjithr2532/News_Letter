@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import extract
 from sqlalchemy.orm import Session
 from app.database import get_db
+from app.security import get_current_user, is_admin_or_editor
 from app import models, schemas
 
 router = APIRouter()
@@ -20,6 +21,7 @@ def list_categories(
     has_entries: Optional[bool] = False,
     include_custom: Optional[bool] = False,
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     # 1. If explicit period_id list is provided (e.g. from Categories.jsx)
     if period_id is not None:
@@ -107,7 +109,14 @@ def list_categories(
 
 
 @router.post("/", response_model=schemas.CategoryRead)
-def create_category(payload: schemas.CategoryCreate, db: Session = Depends(get_db)):
+def create_category(
+    payload: schemas.CategoryCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if payload.period_id is None and not is_admin_or_editor(current_user):
+        raise HTTPException(status_code=403, detail="Only Admins or Editors can create global categories.")
+
     if payload.period_id:
         period = db.query(models.NewsletterPeriod).filter(models.NewsletterPeriod.id == payload.period_id).first()
         if period and period.edit is False:
@@ -121,7 +130,15 @@ def create_category(payload: schemas.CategoryCreate, db: Session = Depends(get_d
 
 
 @router.put("/{category_id}", response_model=schemas.CategoryRead)
-def update_category(category_id: int, payload: schemas.CategoryUpdate, db: Session = Depends(get_db)):
+def update_category(
+    category_id: int,
+    payload: schemas.CategoryUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if not is_admin_or_editor(current_user):
+        raise HTTPException(status_code=403, detail="Only Admins or Editors can update category stages.")
+
     category = db.query(models.CategoryStage).filter(models.CategoryStage.id == category_id).first()
     if not category:
         raise HTTPException(status_code=404, detail="Category not found")
@@ -136,10 +153,18 @@ def update_category(category_id: int, payload: schemas.CategoryUpdate, db: Sessi
 
 
 @router.delete("/{category_id}")
-def delete_category(category_id: int, db: Session = Depends(get_db)):
+def delete_category(
+    category_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     category = db.query(models.CategoryStage).filter(models.CategoryStage.id == category_id).first()
     if not category:
         raise HTTPException(status_code=404, detail="Category not found")
+
+    if category.period_id is None and not is_admin_or_editor(current_user):
+        raise HTTPException(status_code=403, detail="Only Admins or Editors can delete global categories.")
+
     db.delete(category)
     db.commit()
     return {"detail": "Category deleted"}

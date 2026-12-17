@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app import models, schemas
+from app.security import get_current_user, is_admin_or_editor
 from app.services import minio_service
 from app.services.pdf_matcher import match_entries_against_pdf
 from app.routers.periods import sanitize_header_filename
@@ -70,22 +71,18 @@ def run_pdf_matching_for_cycle(db: Session, upload_record: models.NewsletterUplo
 def upload_published_newsletter(
     start_date: date = Form(...),
     end_date: date = Form(...),
-    uploaded_by: int = Form(...),
+    uploaded_by: Optional[int] = Form(None),
     title: Optional[str] = Form(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     """
     Allows an Editor or Admin to upload or replace the official published PDF newsletter for a cycle date range.
     The upload is linked by start_date and end_date so all departments in this cycle see it.
     The file is stored in-memory directly to MinIO Object Storage.
     """
-    user = db.query(models.User).filter(models.User.id == uploaded_by).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    user_role = (user.role or "").strip().lower()
-    if user_role not in ("edit", "editor", "admin"):
+    if not is_admin_or_editor(current_user):
         raise HTTPException(
             status_code=403,
             detail="Permission denied. Only an Editor can upload the published newsletter PDF."
@@ -142,7 +139,7 @@ def upload_published_newsletter(
         existing_upload.title = pub_title
         existing_upload.file_url = file_url
         existing_upload.file_name = file.filename or clean_name
-        existing_upload.uploaded_by = uploaded_by
+        existing_upload.uploaded_by = current_user.id
         existing_upload.uploaded_at = datetime.now(timezone.utc)
         upload_record = existing_upload
     else:
@@ -152,7 +149,7 @@ def upload_published_newsletter(
             end_date=end_date,
             file_url=file_url,
             file_name=file.filename or clean_name,
-            uploaded_by=uploaded_by,
+            uploaded_by=current_user.id,
             uploaded_at=datetime.now(timezone.utc),
         )
         db.add(upload_record)
@@ -171,6 +168,7 @@ def get_pdf_matches_for_cycle(
     start_date: date,
     end_date: date,
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     """
     Returns the matching status and page number for entries in the specified cycle.
@@ -226,6 +224,7 @@ def get_published_pdf_by_date(
     start_date: date,
     end_date: date,
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     """
     Returns the published PDF newsletter metadata matching a specific start_date and end_date.
@@ -247,6 +246,7 @@ def get_published_pdf_by_date(
 def get_published_pdf_by_id(
     id: int,
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     """
     Returns the published PDF newsletter metadata by its unique ID.
@@ -260,18 +260,14 @@ def get_published_pdf_by_id(
 @router.delete("/{id}")
 def delete_published_pdf(
     id: int,
-    user_id: int,
+    user_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     """
     Allows an Editor or Admin to delete a published PDF newsletter by ID.
     """
-    user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    user_role = (user.role or "").strip().lower()
-    if user_role not in ("edit", "editor", "admin"):
+    if not is_admin_or_editor(current_user):
         raise HTTPException(
             status_code=403,
             detail="Permission denied. Only an Editor can delete the published newsletter PDF."
@@ -295,6 +291,7 @@ def delete_published_pdf(
 @router.get("/", response_model=List[schemas.NewsletterUploadRead])
 def list_all_published_newsletters(
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     """
     Lists all published newsletter PDFs across all publication cycles ordered chronologically.

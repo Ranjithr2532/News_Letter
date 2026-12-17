@@ -64,7 +64,7 @@ const Layout = () => {
   const isChUser = currentRole === 'ch';
   const isGhUser = currentRole === 'gh';
 
-  // Compute initials (e.g., "VITHUN S N" -> "VN" or "VS")
+  // Compute initials 
   const getInitials = (name) => {
     if (!name) return 'U';
     const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -222,18 +222,18 @@ const Layout = () => {
                       </span>
                       <span
                         className={`detail-value role-badge ${isEditor
-                            ? 'role-editor'
-                            : isAdmin
-                              ? 'role-admin'
-                              : isChUser
-                                ? 'role-ch'
-                                : isGhUser
-                                  ? 'role-gh'
-                                  : isUserTech
-                                    ? 'role-tech'
-                                    : isUserSci
-                                      ? 'role-scientist'
-                                      : ''
+                          ? 'role-editor'
+                          : isAdmin
+                            ? 'role-admin'
+                            : isChUser
+                              ? 'role-ch'
+                              : isGhUser
+                                ? 'role-gh'
+                                : isUserTech
+                                  ? 'role-tech'
+                                  : isUserSci
+                                    ? 'role-scientist'
+                                    : ''
                           }`}
                       >
                         {formatRole(user.activeRole || user.role)}
@@ -357,8 +357,8 @@ const Layout = () => {
                 isAdmin
                   ? 'System Administration'
                   : isEditor
-                  ? 'Category Stages & Configuration'
-                  : 'Settings & Team Management'
+                    ? 'Category Stages & Configuration'
+                    : 'Settings & Team Management'
               }
               aria-label="Settings"
             >

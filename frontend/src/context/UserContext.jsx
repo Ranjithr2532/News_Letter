@@ -1,4 +1,10 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import api, {
+  clearAuthTokens,
+  getAccessToken,
+  getRefreshToken,
+  setAuthTokens,
+} from '../api/api';
 
 const UserContext = createContext(null);
 
@@ -10,17 +16,25 @@ export const isDualRoleUser = (role) => {
 
 export const normalizeUser = (userData, chosenRole = null) => {
   if (!userData) return null;
-  const isDual = isDualRoleUser(userData.role);
+  const {
+    access_token,
+    refresh_token,
+    token_type,
+    expires_in,
+    ...cleanUser
+  } = userData;
+
+  const isDual = isDualRoleUser(cleanUser.role);
   const active = chosenRole
     ? chosenRole.toUpperCase()
-    : userData.activeRole
-    ? userData.activeRole.toUpperCase()
+    : cleanUser.activeRole
+    ? cleanUser.activeRole.toUpperCase()
     : isDual
     ? 'CH'
-    : (userData.role || 'User');
+    : (cleanUser.role || 'User');
 
   return {
-    ...userData,
+    ...cleanUser,
     isDualRole: isDual,
     activeRole: active,
   };
@@ -29,19 +43,35 @@ export const normalizeUser = (userData, chosenRole = null) => {
 export const UserProvider = ({ children }) => {
   const [user, setUser] = useState(() => {
     const savedUser = localStorage.getItem('newsletter_user');
-    if (savedUser) {
+    const hasToken = Boolean(getAccessToken() || getRefreshToken());
+    if (savedUser && hasToken) {
       try {
         const parsed = JSON.parse(savedUser);
         return normalizeUser(parsed);
       } catch (err) {
         console.error('Failed to parse saved user:', err);
-        localStorage.removeItem('newsletter_user');
+        clearAuthTokens();
       }
+    } else if (savedUser && !hasToken) {
+      // Legacy session stored before JWT auth was enabled; require fresh login
+      localStorage.removeItem('newsletter_user');
     }
     return null;
   });
 
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      setUser(null);
+      clearAuthTokens();
+    };
+    window.addEventListener('auth:session-expired', handleSessionExpired);
+    return () => window.removeEventListener('auth:session-expired', handleSessionExpired);
+  }, []);
+
   const login = (userData, chosenRole = null) => {
+    if (userData?.access_token || userData?.refresh_token) {
+      setAuthTokens(userData.access_token, userData.refresh_token);
+    }
     const normalized = normalizeUser(userData, chosenRole);
     setUser(normalized);
     localStorage.setItem('newsletter_user', JSON.stringify(normalized));
@@ -55,8 +85,12 @@ export const UserProvider = ({ children }) => {
   };
 
   const logout = () => {
+    const rt = getRefreshToken();
+    if (rt) {
+      api.post('/users/logout', { refresh_token: rt }).catch(() => {});
+    }
     setUser(null);
-    localStorage.removeItem('newsletter_user');
+    clearAuthTokens();
     try {
       sessionStorage.clear();
     } catch (e) {

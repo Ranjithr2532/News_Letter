@@ -7,52 +7,98 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
-import bcrypt
 
 from app.database import get_db
 from app.config import SMTP_SERVER, SMTP_PORT, SENDER_EMAIL, APP_PASSWORD
+from app.security.config import ACCESS_TOKEN_EXPIRE_MINUTES
+from app.security import (
+    create_access_token,
+    create_password_reset_token,
+    create_refresh_token,
+    decode_jwt,
+    get_current_user,
+    get_password_hash,
+    is_admin_or_editor,
+    is_gh,
+    password_fingerprint,
+    verify_password,
+)
 from app import models, schemas
 
 logger = logging.getLogger(__name__)
 
-
-def verify_password(plain_password: str, stored_password: str) -> bool:
-    """Verifies password supporting both bcrypt hashes and legacy plain-text passwords."""
-    if not stored_password or not plain_password:
-        return False
-    if stored_password.startswith("$2b$") or stored_password.startswith("$2a$"):
-        try:
-            return bcrypt.checkpw(
-                plain_password.encode("utf-8"),
-                stored_password.encode("utf-8")
-            )
-        except Exception:
-            return False
-    return plain_password == stored_password
-
-
-def get_password_hash(password: str) -> str:
-    """Hashes password with bcrypt."""
-    salt = bcrypt.gensalt()
-    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
-
-
 router = APIRouter()
 
 
-@router.post("/login", response_model=schemas.UserRead)
+@router.post("/login", response_model=schemas.LoginResponse)
 def login(payload: schemas.UserLogin, db: Session = Depends(get_db)):
     user = db.query(models.User).filter(models.User.email == payload.email).first()
     if not user or not verify_password(payload.password, user.password):
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    return user
+
+    # Auto-upgrade legacy plain-text passwords to bcrypt on successful login
+    if user.password and not (user.password.startswith("$2b$") or user.password.startswith("$2a$")):
+        user.password = get_password_hash(payload.password)
+        db.commit()
+        db.refresh(user)
+
+    access_token = create_access_token(user)
+    refresh_token = create_refresh_token(user)
+
+    user_data = schemas.UserRead.model_validate(user).model_dump()
+    return schemas.LoginResponse(
+        **user_data,
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_type="bearer",
+        expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    )
+
+
+@router.post("/refresh", response_model=schemas.TokenRefreshResponse)
+def refresh_access_token(payload: schemas.RefreshTokenRequest, db: Session = Depends(get_db)):
+    token_data = decode_jwt(payload.refresh_token, expected_type="refresh")
+    sub = token_data.get("sub")
+    if not sub or not str(sub).isdigit():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+
+    user = db.query(models.User).filter(models.User.id == int(sub)).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+
+    new_access = create_access_token(user)
+    new_refresh = create_refresh_token(user)
+
+    return schemas.TokenRefreshResponse(
+        access_token=new_access,
+        refresh_token=new_refresh,
+        token_type="bearer",
+        expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    )
+
+
+@router.post("/logout")
+def logout():
+    return {"message": "Logged out successfully"}
+
+
+@router.get("/me", response_model=schemas.UserRead)
+def get_me(current_user: models.User = Depends(get_current_user)):
+    return current_user
 
 
 @router.post("/", response_model=schemas.UserRead)
-def create_user(payload: schemas.UserCreate, db: Session = Depends(get_db)):
+def create_user(
+    payload: schemas.UserCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if not (is_admin_or_editor(current_user) or is_gh(current_user)):
+        raise HTTPException(status_code=403, detail="Only Admins, Editors, or Group Heads can create users")
+
     existing = db.query(models.User).filter(models.User.email == payload.email).first()
     if existing:
         raise HTTPException(status_code=400, detail="Email already exists")
@@ -62,6 +108,10 @@ def create_user(payload: schemas.UserCreate, db: Session = Depends(get_db)):
     data["group"] = group_val
     if "group_name" in data:
         del data["group_name"]
+
+    if is_gh(current_user) and not is_admin_or_editor(current_user):
+        if (group_val or "").strip().lower() != (current_user.group or "").strip().lower():
+            raise HTTPException(status_code=403, detail="Group Heads can only create users within their own group")
 
     # Hash user password
     if "password" in data and data["password"]:
@@ -82,6 +132,7 @@ def list_users(
     center: Optional[str] = None,
     type: Optional[str] = None,
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     query = db.query(models.User)
     target_group = group or group_name
@@ -157,7 +208,11 @@ def list_users(
 
 
 @router.get("/groups/list", response_model=List[str])
-def list_center_groups(center: Optional[str] = None, db: Session = Depends(get_db)):
+def list_center_groups(
+    center: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     group_set = set()
     u_query = db.query(models.User.group).filter(models.User.group.isnot(None), models.User.group != "")
     if center and center.strip().lower() not in ("all", "all centers", "", "undefined", "null"):
@@ -186,7 +241,10 @@ def list_center_groups(center: Optional[str] = None, db: Session = Depends(get_d
 
 
 @router.get("/centers/list", response_model=List[str])
-def list_centers(db: Session = Depends(get_db)):
+def list_centers(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     center_set = set()
     for row in db.query(models.User.center).filter(models.User.center.isnot(None), models.User.center != "").distinct().all():
         if row[0] and row[0].strip():
@@ -196,7 +254,10 @@ def list_centers(db: Session = Depends(get_db)):
 
 
 @router.get("/chs/list", response_model=List[schemas.UserRead])
-def list_centre_heads(db: Session = Depends(get_db)):
+def list_centre_heads(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     chs = (
         db.query(models.User)
         .filter(
@@ -223,7 +284,10 @@ def list_centre_heads(db: Session = Depends(get_db)):
 
 
 @router.get("/ghs/list", response_model=List[schemas.UserRead])
-def list_group_heads(db: Session = Depends(get_db)):
+def list_group_heads(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     ghs = (
         db.query(models.User)
         .filter(
@@ -248,7 +312,11 @@ def list_group_heads(db: Session = Depends(get_db)):
 
 
 @router.get("/{user_id}", response_model=schemas.UserRead)
-def get_user(user_id: int, db: Session = Depends(get_db)):
+def get_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -256,10 +324,22 @@ def get_user(user_id: int, db: Session = Depends(get_db)):
 
 
 @router.put("/{user_id}", response_model=schemas.UserRead)
-def update_user(user_id: int, payload: schemas.UserUpdate, db: Session = Depends(get_db)):
+def update_user(
+    user_id: int,
+    payload: schemas.UserUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    is_self = current_user.id == user_id
+    is_same_group_gh = is_gh(current_user) and (
+        (user.group or "").strip().lower() == (current_user.group or "").strip().lower()
+    )
+    if not (is_admin_or_editor(current_user) or is_same_group_gh or is_self):
+        raise HTTPException(status_code=403, detail="You do not have permission to update this user")
 
     update_data = payload.model_dump(exclude_unset=True)
     if "email" in update_data and update_data["email"] != user.email:
@@ -288,10 +368,23 @@ def update_user(user_id: int, payload: schemas.UserUpdate, db: Session = Depends
 
 
 @router.delete("/{user_id}")
-def delete_user(user_id: int, db: Session = Depends(get_db)):
+def delete_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    if current_user.id == user_id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own active account")
+
+    is_same_group_gh = is_gh(current_user) and (
+        (user.group or "").strip().lower() == (current_user.group or "").strip().lower()
+    )
+    if not (is_admin_or_editor(current_user) or is_same_group_gh):
+        raise HTTPException(status_code=403, detail="You do not have permission to delete this user")
 
     # Clean up user's notifications and OTPs
     db.query(models.Notification).filter(models.Notification.user_id == user_id).delete(synchronize_session=False)
@@ -303,12 +396,11 @@ def delete_user(user_id: int, db: Session = Depends(get_db)):
     return {"detail": "User deleted successfully"}
 
 
-# Helper: Send Email via Gmail SMTP
+# Helper: Send Email via configured SMTP (supports both SSL 465 and STARTTLS 587)
 def send_otp_email(email: str, otp: str):
     try:
-        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT)
-        server.starttls()
-        server.login(SENDER_EMAIL, APP_PASSWORD)
+        from app.email_scheduler import create_smtp_connection
+        server = create_smtp_connection(timeout=60)
 
         msg = MIMEMultipart()
         msg["From"] = SENDER_EMAIL
@@ -421,7 +513,12 @@ def verify_otp(verification: schemas.OTPVerification, db: Session = Depends(get_
         otp_record.is_used = True
         db.commit()
 
-        return {"message": "OTP verified successfully"}
+        user = db.query(models.User).filter(models.User.email == verification.email).first()
+        if not user:
+            raise HTTPException(status_code=404, detail="No user found with this email address")
+
+        reset_token = create_password_reset_token(user.email, user.password)
+        return {"message": "OTP verified successfully", "reset_token": reset_token}
 
     except HTTPException:
         raise
@@ -432,13 +529,21 @@ def verify_otp(verification: schemas.OTPVerification, db: Session = Depends(get_
 
 
 # ============================================================================
-# 3. UPDATE PASSWORD (Bcrypt password hash update)
+# 3. UPDATE PASSWORD (Bcrypt password hash update — requires verified reset_token)
 # ============================================================================
 @router.post("/update-password")
 def update_password(request: schemas.PasswordUpdateRequest, db: Session = Depends(get_db)):
+    token_payload = decode_jwt(request.reset_token, expected_type="password_reset")
+    token_email = (token_payload.get("email") or "").strip().lower()
+    if token_email != request.email.strip().lower():
+        raise HTTPException(status_code=403, detail="Reset token does not match this email address")
+
     user = db.query(models.User).filter(models.User.email == request.email).first()
     if not user:
         raise HTTPException(status_code=404, detail="No user found with this email address")
+
+    if token_payload.get("pwd_fp") != password_fingerprint(user.password):
+        raise HTTPException(status_code=401, detail="Reset token has already been used. Please request a new OTP.")
 
     if len(request.new_password.strip()) < 4:
         raise HTTPException(status_code=400, detail="Password must be at least 4 characters long")

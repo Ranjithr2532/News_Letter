@@ -5,6 +5,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from sqlalchemy.orm import Session
 from app.database import get_db
+from app.security import can_modify_entry, get_current_user
 from app import models, schemas
 from app.services import minio_service
 
@@ -76,11 +77,12 @@ def process_and_create_photos(
 @router.post("/", response_model=schemas.PhotoRead)
 def upload_photo(
     entry_id: int = Form(...),
-    uploaded_by: int = Form(...),
+    uploaded_by: Optional[int] = Form(None),
     display_order: int = Form(0),
     caption: Optional[str] = Form(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     validate_image_file(file)
 
@@ -88,13 +90,19 @@ def upload_photo(
     if not entry:
         raise HTTPException(status_code=404, detail="Entry not found")
 
+    if entry.period and entry.period.edit is False:
+        raise HTTPException(status_code=400, detail="This newsletter period has been finalized and is read-only.")
+
+    if not can_modify_entry(current_user, entry):
+        raise HTTPException(status_code=403, detail="You do not have permission to add photos to this entry.")
+
     timestamp_prefix = int(datetime.now(timezone.utc).timestamp() * 1000)
-    photos = process_and_create_photos(file, entry_id, uploaded_by, timestamp_prefix, 0, display_order, caption)
+    photos = process_and_create_photos(file, entry_id, current_user.id, timestamp_prefix, 0, display_order, caption)
     for p in photos:
         db.add(p)
 
     # Update parent entry's audit metadata
-    entry.updated_by = uploaded_by
+    entry.updated_by = current_user.id
     entry.updated_at = datetime.now(timezone.utc)
 
     db.commit()
@@ -107,10 +115,11 @@ def upload_photo(
 @router.post("/batch", response_model=List[schemas.PhotoRead])
 def upload_photos_batch(
     entry_id: int = Form(...),
-    uploaded_by: int = Form(...),
+    uploaded_by: Optional[int] = Form(None),
     captions: Optional[str] = Form(None),
     files: List[UploadFile] = File(...),
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     for f in files:
         validate_image_file(f)
@@ -121,6 +130,9 @@ def upload_photos_batch(
 
     if entry.period and entry.period.edit is False:
         raise HTTPException(status_code=400, detail="This newsletter period has been finalized and is read-only.")
+
+    if not can_modify_entry(current_user, entry):
+        raise HTTPException(status_code=403, detail="You do not have permission to add photos to this entry.")
 
     captions_list = []
     if captions:
@@ -144,7 +156,7 @@ def upload_photos_batch(
         file_photos = process_and_create_photos(
             file,
             entry_id,
-            uploaded_by,
+            current_user.id,
             timestamp_prefix,
             idx,
             existing_count + len(created_photos),
@@ -154,7 +166,7 @@ def upload_photos_batch(
             db.add(p)
             created_photos.append(p)
 
-    entry.updated_by = uploaded_by
+    entry.updated_by = current_user.id
     entry.updated_at = datetime.now(timezone.utc)
 
     db.commit()
@@ -169,6 +181,7 @@ def update_photo(
     photo_id: int,
     photo_in: schemas.PhotoUpdate,
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     photo = db.query(models.EntryPhoto).filter(models.EntryPhoto.id == photo_id).first()
     if not photo:
@@ -176,6 +189,9 @@ def update_photo(
 
     if photo.entry and photo.entry.period and photo.entry.period.edit is False:
         raise HTTPException(status_code=400, detail="This newsletter period has been finalized and is read-only.")
+
+    if photo.entry and not can_modify_entry(current_user, photo.entry):
+        raise HTTPException(status_code=403, detail="You do not have permission to edit this photo.")
 
     if photo_in.caption is not None:
         photo.caption = photo_in.caption.strip() if photo_in.caption else None
@@ -186,7 +202,12 @@ def update_photo(
 
 
 @router.delete("/{photo_id}")
-def delete_photo(photo_id: int, user_id: Optional[int] = None, db: Session = Depends(get_db)):
+def delete_photo(
+    photo_id: int,
+    user_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     photo = db.query(models.EntryPhoto).filter(models.EntryPhoto.id == photo_id).first()
     if not photo:
         raise HTTPException(status_code=404, detail="Photo not found")
@@ -195,8 +216,9 @@ def delete_photo(photo_id: int, user_id: Optional[int] = None, db: Session = Dep
     if entry:
         if entry.period and entry.period.edit is False:
             raise HTTPException(status_code=400, detail="This newsletter period has been finalized and is read-only.")
-        if user_id:
-            entry.updated_by = user_id
+        if not can_modify_entry(current_user, entry):
+            raise HTTPException(status_code=403, detail="You do not have permission to delete this photo.")
+        entry.updated_by = current_user.id
         entry.updated_at = datetime.now(timezone.utc)
 
     if photo.file_path:
