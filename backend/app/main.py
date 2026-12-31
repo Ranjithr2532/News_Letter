@@ -88,30 +88,30 @@ app.include_router(newsletter_upload.router, prefix="/newsletter-upload", tags=[
 
 
 
-@app.on_event("startup")
-def trigger_newsletter_email_scheduler():
-    """
-    Starts APScheduler for automated email dispatch.
-    Set for Dec 18 at 10:30 AM for initial launch.
-    For recurring monthly reminders (1st & 16th, automatically shifted to Monday if on weekend),
-    change `day="1,18"` to `day="1,2,3,16,17,18"`.
-    """
-    import logging
-    logger = logging.getLogger("scheduler_startup")
-    if not scheduler.running:
-        scheduler.add_job(
-            automated_scheduled_reminder,
-            trigger="cron",
-            day="1,18",
-            hour=10,
-            minute=30,
-            id="automated_newsletter_reminder",
-            replace_existing=True,
-            misfire_grace_time=3600,
-            coalesce=True,
-        )
-        scheduler.start()
-        logger.info("⏰ Scheduler initialized for day='1,18' at 10:30 (with weekend-to-Monday rule active).")
+# @app.on_event("startup")
+# def trigger_newsletter_email_scheduler():
+#     """
+#     Starts APScheduler for automated email dispatch.
+#     Set for Dec 18 at 10:30 AM for initial launch.
+#     For recurring monthly reminders (1st & 16th, automatically shifted to Monday if on weekend),
+#     change `day="1,18"` to `day="1,2,3,16,17,18"`.
+#     """
+#     import logging
+#     logger = logging.getLogger("scheduler_startup")
+#     if not scheduler.running:
+#         scheduler.add_job(
+#             automated_scheduled_reminder,
+#             trigger="cron",
+#             day="1,18",
+#             hour=10,
+#             minute=30,
+#             id="automated_newsletter_reminder",
+#             replace_existing=True,
+#             misfire_grace_time=3600,
+#             coalesce=True,
+#         )
+#         scheduler.start()
+#         logger.info("⏰ Scheduler initialized for day='1,18' at 10:30 (with weekend-to-Monday rule active).")
 
 
 @app.on_event("shutdown")

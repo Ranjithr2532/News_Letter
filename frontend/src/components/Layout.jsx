@@ -5,6 +5,7 @@ import { useTheme } from '../context/ThemeContext';
 import NotificationBell from './NotificationBell';
 import {
   IconCalendar,
+  IconChartBar,
   IconSettings,
   IconLogout,
   IconChevronDown,
@@ -127,6 +128,16 @@ const Layout = () => {
             >
               <IconCalendar size={18} />
               <span>Newsletters</span>
+            </NavLink>
+
+            <NavLink
+              to="/analytics"
+              className={({ isActive }) =>
+                `topbar-link ${isActive ? 'active' : ''}`
+              }
+            >
+              <IconChartBar size={18} />
+              <span>Analytics</span>
             </NavLink>
 
             {/* Role-Specific User Manual Button */}

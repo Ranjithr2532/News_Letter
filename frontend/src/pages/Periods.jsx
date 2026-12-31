@@ -764,12 +764,7 @@ const Periods = () => {
 
     setDownloadingId(period.id);
     try {
-      let url = `/periods/${period.id}/generate-docx`;
-      // For regular members (Scientist/Engineer) when period is not finalized:
-      // download ONLY their own entries
-      if (!isEditor && !isChUser && !isGhUser && period.edit !== false) {
-        url += `?created_by=${user.id}`;
-      }
+      const url = `/periods/${period.id}/generate-docx`;
       const response = await api.get(url, {
         responseType: 'blob',
       });
@@ -779,10 +774,7 @@ const Periods = () => {
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = downloadUrl;
-      const userSuffix = (!isEditor && !isChUser && !isGhUser && period.edit !== false && user?.name)
-        ? `_${user.name.replace(/\s+/g, '_')}`
-        : '';
-      const filename = `${period.title.replace(/\s+/g, '_')}${userSuffix}.docx`;
+      const filename = `${period.title.replace(/\s+/g, '_')}.docx`;
       link.setAttribute('download', filename);
       document.body.appendChild(link);
       link.click();
@@ -1399,12 +1391,7 @@ const Periods = () => {
 
     try {
       const periodIdParam = targetPeriodIds.join(',');
-      const canViewAll = isEditor || isChUser || isGhUser || isAdmin;
-
-      let entriesUrl = `/entries/?period_id=${periodIdParam}`;
-      if (!canViewAll && user?.id) {
-        entriesUrl += `&created_by=${user.id}`;
-      }
+      const entriesUrl = `/entries/?period_id=${periodIdParam}`;
 
       const [catsRes, entriesRes, contribsRes] = await Promise.all([
         api.get(`/categories/?period_id=${periodIdParam}`),
@@ -1414,26 +1401,9 @@ const Periods = () => {
 
       const allCats = catsRes.data || [];
       const allEntries = entriesRes.data || [];
-      let allContribs = contribsRes.data || [];
+      const allContribs = contribsRes.data || [];
 
-      if (!canViewAll && user?.id) {
-        allContribs = allContribs.filter((c) => c.id === user.id);
-        if (allContribs.length === 0) {
-          allContribs = [
-            {
-              id: user.id,
-              name: user.name || user.email || 'You',
-              role: user.role,
-              designation: user.designation,
-              entry_count: allEntries.length,
-            },
-          ];
-        }
-        setSelectedContributorId(user.id);
-      } else {
-        setSelectedContributorId('all');
-      }
-
+      setSelectedContributorId('all');
       setPreviewCategories(allCats);
       setPreviewEntries(allEntries);
       setPreviewContributors(allContribs);
@@ -4900,8 +4870,8 @@ const Periods = () => {
                 </div>
               </div>
 
-              {/* Filter Bar: Only shown when multiple contributors or multiple centres exist */}
-              {((isEditor && previewCenters.length > 1) || (!isEditor && (isChUser || isGhUser || isAdmin) && previewContributors.length > 1)) && (
+              {/* Filter Bar: Show centre filter for Editor or contributor filter for department members */}
+              {((isEditor && previewCenters.length > 1) || (!isEditor && previewContributors.length >= 1)) && (
                 <div
                   style={{
                     padding: '6px 18px',

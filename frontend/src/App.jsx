@@ -7,6 +7,7 @@ import Login from './pages/Login';
 import Periods from './pages/Periods';
 import Categories from './pages/Categories';
 import Customize from './pages/Customize';
+import Analytics from './pages/Analytics';
 import './index.css';
 
 function App() {
@@ -21,6 +22,7 @@ function App() {
             {/* Authenticated Routes wrapped in Layout */}
             <Route element={<Layout />}>
               <Route path="/periods" element={<Periods />} />
+              <Route path="/analytics" element={<Analytics />} />
               <Route path="/categories/:periodId" element={<Categories />} />
               <Route path="/customize" element={<Customize />} />
               <Route path="/admin" element={<Navigate to="/customize" replace />} />

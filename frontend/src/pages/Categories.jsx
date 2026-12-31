@@ -71,7 +71,9 @@ const Categories = () => {
   const [downloadingCategoryId, setDownloadingCategoryId] = useState(null);
 
   const isViewOnly = isEditor || period?.edit === false;
-  const canViewAll = isEditor || isChUser || isGhUser || isViewOnly;
+  // All department members can view all entries in their department (matching GH visibility);
+  // edit, delete, and finalize actions remain gated per author / GH / CH / Editor.
+  const canViewAll = true;
 
   // Accordion state: ID of currently expanded category (only one expanded at a time)
   const [expandedCategoryId, setExpandedCategoryId] = useState(null);
@@ -394,11 +396,7 @@ const Categories = () => {
   // Fetch all entries for this period to compute counts and enable Centre-based filtering
   const fetchAllPeriodEntries = async () => {
     try {
-      let url = `/entries/?period_id=${queryPeriodId}`;
-      if (!canViewAll && user?.id) {
-        url += `&created_by=${user.id}`;
-      }
-      const res = await api.get(url);
+      const res = await api.get(`/entries/?period_id=${queryPeriodId}`);
       setAllPeriodEntries(res.data || []);
     } catch (err) {
       console.error('Failed to fetch period entries:', err);
@@ -410,11 +408,7 @@ const Categories = () => {
     setLoadingEntries(true);
     setEntriesError('');
     try {
-      let url = `/entries/?period_id=${queryPeriodId}&category_id=${catId}`;
-      if (!canViewAll && user?.id) {
-        url += `&created_by=${user.id}`;
-      }
-      const res = await api.get(url);
+      const res = await api.get(`/entries/?period_id=${queryPeriodId}&category_id=${catId}`);
       setCategoryEntries(res.data);
     } catch (err) {
       console.error('Failed to fetch category entries:', err);
@@ -763,9 +757,6 @@ const Categories = () => {
         url = `/periods/center/generate-combined-docx?center=${encodeURIComponent(targetCenter)}&start_date=${period.start_date}&end_date=${period.end_date}`;
       } else {
         url = `/periods/${periodId}/generate-docx`;
-        if (!canViewAll && user?.id) {
-          url += `?created_by=${user.id}`;
-        }
       }
       const response = await api.get(url, {
         responseType: 'blob',
@@ -851,9 +842,6 @@ const Categories = () => {
         url = `/periods/center/generate-combined-docx?center=${encodeURIComponent(targetCenter)}&start_date=${period.start_date}&end_date=${period.end_date}&category_id=${category.id}`;
       } else {
         url = `/periods/${periodId}/categories/${category.id}/generate-docx`;
-        if (!canViewAll && user?.id) {
-          url += `?created_by=${user.id}`;
-        }
       }
       const response = await api.get(url, { responseType: 'blob' });
       const blob = new Blob([response.data], {
@@ -898,7 +886,7 @@ const Categories = () => {
 
     setPreviewCategory(validCategory);
     setShowPreviewModal(true);
-    setSelectedContributorId(null);
+    setSelectedContributorId('all');
     setSelectedCenterFilter('all');
     setSelectedDeptFilter('all');
     setLoadingPreviewData(true);
@@ -908,9 +896,6 @@ const Categories = () => {
       if (validCategory?.id) {
         entriesUrl += `&category_id=${validCategory.id}`;
       }
-      if (!canViewAll && user?.id) {
-        entriesUrl += `&created_by=${user.id}`;
-      }
       const [contribRes, entriesRes] = await Promise.all([
         api.get(`/periods/${queryPeriodId}/contributors`),
         api.get(entriesUrl),
@@ -918,25 +903,7 @@ const Categories = () => {
       const allEntries = entriesRes.data || [];
       let allContribs = contribRes.data || [];
 
-      if (!canViewAll && user?.id) {
-        allContribs = allContribs.filter((c) => c.id === user.id);
-        if (allContribs.length === 0) {
-          allContribs = [
-            {
-              id: user.id,
-              name: user.name || user.email || 'You',
-              role: user.role,
-              designation: user.designation,
-              entry_count: allEntries.length,
-            },
-          ];
-        } else {
-          allContribs = allContribs.map((c) => ({
-            ...c,
-            entry_count: allEntries.length,
-          }));
-        }
-      } else if (validCategory?.id) {
+      if (validCategory?.id) {
         const activeUserIds = new Set(allEntries.map((e) => e.created_by));
         allContribs = allContribs
           .filter((c) => activeUserIds.has(c.id))
@@ -948,12 +915,7 @@ const Categories = () => {
 
       setContributors(allContribs);
       setPreviewEntries(allEntries);
-
-      if (!canViewAll && user?.id) {
-        setSelectedContributorId(user.id);
-      } else {
-        setSelectedContributorId('all');
-      }
+      setSelectedContributorId('all');
     } catch (err) {
       console.error('Failed to load preview details:', err);
     } finally {
@@ -2102,7 +2064,7 @@ const Categories = () => {
                                                   alt={photo.caption || 'Entry photo'}
                                                   onError={(e) => handleImgError(e, photo)}
                                                 />
-                                                {!isViewOnly && (
+                                                {!isViewOnly && (isGhUser || isChUser || entry.created_by === user?.id) && (
                                                   <button
                                                     type="button"
                                                     className="photo-delete-btn"
@@ -2139,7 +2101,7 @@ const Categories = () => {
                                         })}
 
                                       {/* Upload Additional Photo Button */}
-                                      {!isViewOnly && (
+                                      {!isViewOnly && (isGhUser || isChUser || entry.created_by === user?.id) && (
                                         <label className="photo-upload-slot" title="Add photo (JPG, PNG, WebP up to 15 MB)">
                                           <IconUpload size={16} />
                                           <span>+ Photo</span>
