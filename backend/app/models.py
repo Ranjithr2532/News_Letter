@@ -1,5 +1,5 @@
-from sqlalchemy import Column, Integer, String, Text, Date, DateTime, ForeignKey, Boolean
 from sqlalchemy import Column, Integer, String, Text, Date, DateTime, ForeignKey, Boolean, Float
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship, backref
 from sqlalchemy.sql import func
 from app.database import Base
@@ -241,6 +241,15 @@ class EntryPdfMatch(Base):
 
     upload = relationship("NewsletterUpload", backref=backref("matches", cascade="all, delete-orphan", passive_deletes=True))
     entry = relationship("NewsletterEntry", backref=backref("pdf_matches", cascade="all, delete-orphan", passive_deletes=True))
+
+
+class UserAnalyticsSetting(Base):
+    __tablename__ = "user_kpi_cards"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, nullable=False)
+    setting_key = Column(String(50), primary_key=True, nullable=False)
+    value = Column(JSONB, nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
 

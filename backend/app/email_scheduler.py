@@ -27,7 +27,7 @@ logger = logging.getLogger("email_scheduler")
 # 🔒 MASTER SAFETY KILL-SWITCH
 # Set to False to pause all automated outgoing emails.
 # ==============================================================================
-EMAIL_DISPATCH_ENABLED = True
+EMAIL_DISPATCH_ENABLED = False
 
 # Pin IST (UTC+05:30) so Ubuntu/cloud servers defaulting to UTC still trigger at 10:30 AM IST
 IST = timezone(timedelta(hours=5, minutes=30))

@@ -1,16 +1,17 @@
 import os
 import io
 import re
+import html
 import unicodedata
 import calendar
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import Response
 
-from sqlalchemy import extract, func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import case, extract, func, or_
+from sqlalchemy.orm import Session, aliased
 from PIL import Image
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -18,7 +19,7 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
 from app.database import get_db
-from app.security import can_finalize_or_reopen, get_current_user, is_admin_or_editor
+from app.security import can_finalize_or_reopen, get_current_user, is_admin_or_editor, is_ch
 from app import models, schemas
 from app.services import minio_service
 
@@ -160,6 +161,143 @@ def list_period_years(
     results = query.distinct().all()
     years = sorted([int(r[0]) for r in results if r[0] is not None], reverse=True)
     return years
+
+
+def _resolve_analytics_scope(current_user: models.User):
+    """Returns (scope_role, forced_center, forced_group) strictly enforcing JWT user scope."""
+    if is_admin_or_editor(current_user):
+        return "editor", None, None
+    user_center = (current_user.center or "").strip() or None
+    if is_ch(current_user):
+        return "ch", user_center or "", None
+    user_group = (getattr(current_user, "group_name", None) or current_user.group or "").strip()
+    return "department", user_center, user_group
+
+
+@router.get("/analytics/summary")
+def get_analytics_summary(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Returns aggregated year/centre/department/category/month counts strictly scoped to the logged-in user's role."""
+    scope_role, forced_center, forced_group = _resolve_analytics_scope(current_user)
+
+    if scope_role == "ch" and not forced_center:
+        return {"scope_role": scope_role, "scope_center": None, "scope_group": None, "records": []}
+    if scope_role == "department" and not forced_group:
+        return {"scope_role": scope_role, "scope_center": forced_center, "scope_group": None, "records": []}
+
+    photo_counts_sq = (
+        db.query(
+            models.EntryPhoto.entry_id.label("entry_id"),
+            func.count(models.EntryPhoto.id).label("photo_count"),
+        )
+        .group_by(models.EntryPhoto.entry_id)
+        .subquery()
+    )
+
+    EntryCreator = aliased(models.User)
+    PeriodCreator = aliased(models.User)
+
+    center_expr = func.coalesce(
+        func.nullif(func.trim(EntryCreator.center), ""),
+        func.nullif(func.trim(PeriodCreator.center), ""),
+        "Main",
+    )
+    dept_expr = func.coalesce(
+        func.nullif(func.trim(models.NewsletterEntry.group_name), ""),
+        func.nullif(func.trim(models.NewsletterPeriod.group_name), ""),
+        "General",
+    )
+    cat_expr = func.coalesce(
+        func.nullif(func.trim(models.CategoryStage.name), ""),
+        "Other Activities",
+    )
+    year_expr = extract("year", models.NewsletterPeriod.start_date)
+    month_expr = extract("month", models.NewsletterPeriod.start_date)
+    half_expr = case((extract("day", models.NewsletterPeriod.start_date) <= 15, 1), else_=2)
+
+    query = (
+        db.query(
+            year_expr.label("year"),
+            month_expr.label("month_num"),
+            half_expr.label("half"),
+            center_expr.label("center"),
+            dept_expr.label("group_name"),
+            cat_expr.label("category"),
+            func.count(models.NewsletterEntry.id).label("entries"),
+            func.coalesce(func.sum(func.coalesce(photo_counts_sq.c.photo_count, 0)), 0).label("photos"),
+        )
+        .join(models.NewsletterPeriod, models.NewsletterEntry.period_id == models.NewsletterPeriod.id)
+        .outerjoin(models.CategoryStage, models.NewsletterEntry.category_id == models.CategoryStage.id)
+        .outerjoin(EntryCreator, models.NewsletterEntry.created_by == EntryCreator.id)
+        .outerjoin(PeriodCreator, models.NewsletterPeriod.created_by == PeriodCreator.id)
+        .outerjoin(photo_counts_sq, photo_counts_sq.c.entry_id == models.NewsletterEntry.id)
+    )
+
+    if scope_role == "ch":
+        query = query.filter(func.lower(center_expr) == forced_center.lower())
+    elif scope_role == "department":
+        query = query.filter(func.lower(dept_expr) == forced_group.lower())
+
+    rows = (
+        query.group_by(year_expr, month_expr, half_expr, center_expr, dept_expr, cat_expr)
+        .order_by(year_expr.asc(), month_expr.asc(), half_expr.asc())
+        .all()
+    )
+
+    records = []
+    for row in rows:
+        if row.year is None or row.month_num is None:
+            continue
+        yr_int = int(row.year)
+        mo_int = int(row.month_num)
+        records.append({
+            "year": str(yr_int),
+            "month_num": mo_int,
+            "month": calendar.month_abbr[mo_int] if 1 <= mo_int <= 12 else str(mo_int),
+            "half": int(row.half or 1),
+            "center": row.center or "Main",
+            "dept": row.group_name or "General",
+            "category": row.category or "Other Activities",
+            "entries": int(row.entries or 0),
+            "photos": int(row.photos or 0),
+        })
+
+    # Standard active categories (for coverage KPI and spotting 0-entry categories)
+    std_cats_rows = (
+        db.query(models.CategoryStage.name)
+        .filter(models.CategoryStage.is_active == True, models.CategoryStage.period_id == None)
+        .order_by(models.CategoryStage.stage_number.asc(), models.CategoryStage.id.asc())
+        .all()
+    )
+    all_categories = []
+    seen_cats = set()
+    for c_row in std_cats_rows:
+        c_name = (c_row[0] or "").strip()
+        if c_name and c_name.upper() not in seen_cats:
+            seen_cats.add(c_name.upper())
+            all_categories.append(c_name)
+
+    # Active departments within the user's scope (for spotting missing / 0-entry departments)
+    dept_query = db.query(func.trim(models.User.group)).filter(
+        models.User.group.isnot(None),
+        func.trim(models.User.group) != "",
+    )
+    if scope_role == "ch":
+        dept_query = dept_query.filter(func.lower(func.trim(models.User.center)) == forced_center.lower())
+    elif scope_role == "department":
+        dept_query = dept_query.filter(func.lower(func.trim(models.User.group)) == forced_group.lower())
+    scope_departments = sorted({d[0].strip() for d in dept_query.distinct().all() if d[0] and d[0].strip()})
+
+    return {
+        "scope_role": scope_role,
+        "scope_center": forced_center,
+        "scope_group": forced_group,
+        "all_categories": all_categories,
+        "scope_departments": scope_departments,
+        "records": records,
+    }
 
 
 @router.get("/{period_id}", response_model=schemas.PeriodRead)
@@ -461,10 +599,12 @@ def build_combined_center_docx(
 ) -> Document:
     # Determine header & main title text
     cat_suffix = f" - {category_name.upper()}" if category_name and category_name.strip().lower() not in ("all", "all categories", "undefined", "null", "") else ""
-    if is_all_centers:
-        title_text = f"The Science of Making{cat_suffix} - Event Details from {period_label}"
-    elif group_name:
+    if group_name and not is_all_centers:
         title_text = f"The Science of Making - {center_name} ({group_name}){cat_suffix} - Event Details from {period_label}"
+    elif group_name:
+        title_text = f"The Science of Making - {group_name}{cat_suffix} - Event Details from {period_label}"
+    elif is_all_centers:
+        title_text = f"The Science of Making{cat_suffix} - Event Details from {period_label}"
     else:
         title_text = f"The Science of Making - {center_name}{cat_suffix} - Event Details from {period_label}"
 
@@ -488,24 +628,268 @@ def build_combined_center_docx(
     return doc
 
 
-@router.get("/center/generate-combined-docx")
-def generate_center_combined_docx(
-    center: Optional[str] = None,
+def _pdf_safe_text(text: str) -> str:
+    """Normalizes common Unicode punctuation and XML-escapes text for ReportLab Paragraphs."""
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFKC", str(text))
+    replacements = {
+        "\u2013": "-", "\u2014": "-", "\u2212": "-",
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+        "\u2022": "-", "\u00a0": " ", "\u2026": "...",
+    }
+    for bad, good in replacements.items():
+        s = s.replace(bad, good)
+    # Strip control characters that break XML parsing
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
+    return html.escape(s)
+
+
+def build_combined_newsletter_pdf(
+    center_name: str,
+    period_label: str,
+    categories_data: list,
+    is_all_centers: bool = False,
     group_name: Optional[str] = None,
-    start_date: Optional[date] = None,
-    end_date: Optional[date] = None,
-    year: Optional[int] = None,
-    month: Optional[int] = None,
-    from_year: Optional[int] = None,
-    to_year: Optional[int] = None,
-    all_years: Optional[bool] = False,
-    category: Optional[str] = None,
-    category_id: Optional[int] = None,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
+    category_name: Optional[str] = None,
+) -> bytes:
+    """Builds a clean A4 PDF report mirroring build_combined_center_docx using ReportLab."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import inch
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import (
+        SimpleDocTemplate,
+        Paragraph,
+        Spacer,
+        Image as RLImage,
+        HRFlowable,
+        KeepTogether,
+    )
+
+    cat_suffix = (
+        f" - {category_name.upper()}"
+        if category_name and category_name.strip().lower() not in ("all", "all categories", "undefined", "null", "")
+        else ""
+    )
+    if group_name and not is_all_centers:
+        title_text = f"The Science of Making - {center_name} ({group_name}){cat_suffix} - Event Details from {period_label}"
+    elif group_name:
+        title_text = f"The Science of Making - {group_name}{cat_suffix} - Event Details from {period_label}"
+    elif is_all_centers:
+        title_text = f"The Science of Making{cat_suffix} - Event Details from {period_label}"
+    else:
+        title_text = f"The Science of Making - {center_name}{cat_suffix} - Event Details from {period_label}"
+
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=0.65 * inch,
+        rightMargin=0.65 * inch,
+        topMargin=0.65 * inch,
+        bottomMargin=0.65 * inch,
+        title=title_text,
+        author="CMTI Newsletter Portal",
+    )
+
+    def _draw_footer(canvas, doc_obj):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 9)
+        canvas.setFillColor(colors.HexColor("#64748b"))
+        canvas.drawString(0.65 * inch, 0.35 * inch, "The Science of Making - CMTI Newsletter")
+        canvas.drawRightString(A4[0] - 0.65 * inch, 0.35 * inch, f"Page {doc_obj.page}")
+        canvas.restoreState()
+
+    title_style = ParagraphStyle(
+        "NewsletterTitle",
+        fontName="Helvetica-Bold",
+        fontSize=15,
+        leading=20,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor("#0f172a"),
+        spaceAfter=6,
+    )
+    cat_style = ParagraphStyle(
+        "CategoryHeading",
+        fontName="Helvetica-Bold",
+        fontSize=12.5,
+        leading=16,
+        alignment=TA_LEFT,
+        textColor=colors.HexColor("#1e3a8a"),
+        spaceBefore=12,
+        spaceAfter=5,
+        keepWithNext=True,
+    )
+    entry_title_style = ParagraphStyle(
+        "EntryTitle",
+        fontName="Helvetica-Bold",
+        fontSize=11,
+        leading=15,
+        leftIndent=14,
+        alignment=TA_LEFT,
+        textColor=colors.HexColor("#0f172a"),
+        spaceBefore=6,
+        spaceAfter=3,
+        keepWithNext=True,
+    )
+    desc_style = ParagraphStyle(
+        "EntryDesc",
+        fontName="Helvetica",
+        fontSize=10.5,
+        leading=14.5,
+        leftIndent=26,
+        alignment=TA_JUSTIFY,
+        textColor=colors.HexColor("#1e293b"),
+        spaceAfter=4,
+    )
+    caption_style = ParagraphStyle(
+        "PhotoCaption",
+        fontName="Helvetica-Oblique",
+        fontSize=9,
+        leading=12,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor("#475569"),
+        spaceBefore=3,
+        spaceAfter=8,
+    )
+    empty_style = ParagraphStyle(
+        "EmptyText",
+        fontName="Helvetica-Oblique",
+        fontSize=11,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor("#64748b"),
+        spaceBefore=24,
+    )
+
+    story = [
+        Paragraph(_pdf_safe_text(title_text), title_style),
+        HRFlowable(width="100%", thickness=1.2, color=colors.HexColor("#1d4ed8"), spaceBefore=2, spaceAfter=12),
+    ]
+
+    cat_counter = 1
+    total_entries_count = 0
+
+    for cat_item in categories_data:
+        cat_name = cat_item.get("category_name", "General Activities")
+        entries = cat_item.get("entries", [])
+        if not entries:
+            continue
+
+        story.append(Paragraph(_pdf_safe_text(f"{cat_counter}. {cat_name.strip().upper()}"), cat_style))
+
+        entry_sub_counter = 1
+        for entry in entries:
+            clean_title = (entry.title or "").strip()
+            story.append(Paragraph(_pdf_safe_text(f"{cat_counter}.{entry_sub_counter} {clean_title}"), entry_title_style))
+
+            if entry.description:
+                desc_lines = [
+                    re.sub(r"[ \t]+", " ", line).strip()
+                    for line in entry.description.splitlines()
+                ]
+                for line in desc_lines:
+                    if line:
+                        story.append(Paragraph(_pdf_safe_text(line), desc_style))
+
+            for photo in getattr(entry, "photos", []):
+                if not photo.file_path:
+                    continue
+                img_bytes = minio_service.get_file_bytes(photo.file_path)
+                if not img_bytes:
+                    continue
+                try:
+                    max_w_in, max_h_in = 5.0, 3.8
+                    with Image.open(io.BytesIO(img_bytes)) as img:
+                        if img.mode in ("RGBA", "P"):
+                            img = img.convert("RGB")
+                        w, h = img.size
+                        if w <= 0 or h <= 0:
+                            continue
+                        aspect = w / h
+                        if aspect >= (max_w_in / max_h_in):
+                            final_w_in = max_w_in
+                            final_h_in = max_w_in / aspect
+                        else:
+                            final_h_in = max_h_in
+                            final_w_in = max_h_in * aspect
+
+                        img_buf = io.BytesIO()
+                        img.save(img_buf, format="JPEG", quality=90)
+                        img_buf.seek(0)
+
+                        rl_img = RLImage(img_buf, width=final_w_in * inch, height=final_h_in * inch)
+                        rl_img.hAlign = "CENTER"
+                        has_caption = bool(getattr(photo, "caption", None) and photo.caption.strip())
+                        if has_caption:
+                            cap_p = Paragraph(_pdf_safe_text(f"Figure: {photo.caption.strip()}"), caption_style)
+                            story.append(KeepTogether([Spacer(1, 4), rl_img, cap_p]))
+                        else:
+                            story.append(Spacer(1, 4))
+                            story.append(rl_img)
+                            story.append(Spacer(1, 6))
+                except Exception as e:
+                    print(f"Error inserting PDF picture {photo.file_path}: {e}")
+
+            entry_sub_counter += 1
+            total_entries_count += 1
+
+        cat_counter += 1
+
+    if total_entries_count == 0:
+        story.append(Paragraph("No newsletter activity entries recorded for this selection.", empty_style))
+
+    doc.build(story, onFirstPage=_draw_footer, onLaterPages=_draw_footer)
+    buffer.seek(0)
+    return buffer.getvalue()
+
+
+def _collect_combined_export_data(
+    center: Optional[str],
+    group_name: Optional[str],
+    start_date: Optional[date],
+    end_date: Optional[date],
+    year: Optional[int],
+    month: Optional[int],
+    years: Optional[str],
+    months: Optional[str],
+    from_year: Optional[int],
+    to_year: Optional[int],
+    all_years: Optional[bool],
+    half: Optional[int],
+    category: Optional[str],
+    category_in: Optional[List[str]],
+    category_id: Optional[int],
+    db: Session,
+    current_user: models.User,
 ):
-    is_all = center is None or center.strip().lower() in ("all", "all centers", "", "undefined", "null")
-    is_all_groups = group_name is None or group_name.strip().lower() in ("all", "all departments", "all groups", "", "undefined", "null")
+    """Shared role-scoped query & grouping helper for both DOCX and PDF combined exports."""
+    scope_role, forced_center, forced_group = _resolve_analytics_scope(current_user)
+
+    req_center = None if (center is None or center.strip().lower() in ("all", "all centers", "", "undefined", "null")) else center.strip()
+    req_group = None if (group_name is None or group_name.strip().lower() in ("all", "all departments", "all groups", "", "undefined", "null")) else group_name.strip()
+
+    if scope_role == "ch":
+        if not forced_center:
+            raise HTTPException(status_code=403, detail="Your account is missing a Centre assignment.")
+        if req_center and req_center.lower() != forced_center.lower():
+            raise HTTPException(status_code=403, detail="Access denied for another Centre's data.")
+        req_center = forced_center
+    elif scope_role == "department":
+        if not forced_group:
+            raise HTTPException(status_code=403, detail="Your account is missing a Department assignment.")
+        if req_center and forced_center and req_center.lower() != forced_center.lower():
+            raise HTTPException(status_code=403, detail="Access denied for another Centre's data.")
+        if req_group and req_group.lower() != forced_group.lower():
+            raise HTTPException(status_code=403, detail="Access denied for another Department's data.")
+        req_group = forced_group
+        req_center = None
+
+    is_all = req_center is None
+    is_all_groups = req_group is None
+    center = req_center
+    group_name = req_group
 
     query = (
         db.query(models.NewsletterPeriod)
@@ -514,13 +898,35 @@ def generate_center_combined_docx(
     if not is_all:
         query = query.filter(func.lower(func.trim(models.User.center)) == center.strip().lower())
     if not is_all_groups:
-        query = query.filter(models.NewsletterPeriod.group_name == group_name)
+        query = query.filter(func.lower(func.trim(models.NewsletterPeriod.group_name)) == group_name.strip().lower())
+
+    year_ints = []
+    if years:
+        for part in years.split(","):
+            part = part.strip()
+            if part.isdigit():
+                year_ints.append(int(part))
+
+    month_ints = []
+    if months:
+        for part in months.split(","):
+            part = part.strip()
+            if part.isdigit():
+                mo_val = int(part)
+                if 1 <= mo_val <= 12:
+                    month_ints.append(mo_val)
 
     if start_date and end_date:
         query = query.filter(
             models.NewsletterPeriod.start_date >= start_date,
             models.NewsletterPeriod.end_date <= end_date,
         )
+    elif year_ints:
+        query = query.filter(extract('year', models.NewsletterPeriod.start_date).in_(year_ints))
+        if month_ints:
+            query = query.filter(extract('month', models.NewsletterPeriod.start_date).in_(month_ints))
+        elif month:
+            query = query.filter(extract('month', models.NewsletterPeriod.start_date) == month)
     elif from_year is not None or to_year is not None:
         if from_year is not None and to_year is not None:
             min_y = min(from_year, to_year)
@@ -534,15 +940,31 @@ def generate_center_combined_docx(
         elif to_year is not None:
             query = query.filter(extract('year', models.NewsletterPeriod.start_date) <= to_year)
 
-        if month:
+        if month_ints:
+            query = query.filter(extract('month', models.NewsletterPeriod.start_date).in_(month_ints))
+        elif month:
             query = query.filter(extract('month', models.NewsletterPeriod.start_date) == month)
     elif year:
         query = query.filter(extract('year', models.NewsletterPeriod.start_date) == year)
-        if month:
+        if month_ints:
+            query = query.filter(extract('month', models.NewsletterPeriod.start_date).in_(month_ints))
+        elif month:
             query = query.filter(extract('month', models.NewsletterPeriod.start_date) == month)
     elif all_years:
-        if month:
+        if month_ints:
+            query = query.filter(extract('month', models.NewsletterPeriod.start_date).in_(month_ints))
+        elif month:
             query = query.filter(extract('month', models.NewsletterPeriod.start_date) == month)
+    elif month_ints:
+        query = query.filter(extract('month', models.NewsletterPeriod.start_date).in_(month_ints))
+    elif month:
+        query = query.filter(extract('month', models.NewsletterPeriod.start_date) == month)
+
+    if half in (1, 2):
+        if half == 1:
+            query = query.filter(extract('day', models.NewsletterPeriod.start_date) <= 15)
+        else:
+            query = query.filter(extract('day', models.NewsletterPeriod.start_date) > 15)
 
     periods = query.order_by(models.User.center.asc(), models.NewsletterPeriod.group_name.asc(), models.NewsletterPeriod.start_date.asc()).all()
     if not periods:
@@ -554,10 +976,25 @@ def generate_center_combined_docx(
     if req_cat and req_cat.lower() in ("all", "all categories", "undefined", "null", ""):
         req_cat = None
 
+    req_cats_norm = set()
+    if category_in:
+        for raw_c in category_in:
+            cleaned = (raw_c or "").strip()
+            if cleaned and cleaned.lower() not in ("all", "all categories", "undefined", "null", ""):
+                low = cleaned.lower()
+                req_cats_norm.add(low)
+                req_cats_norm.add(low.replace('&', 'and'))
+                req_cats_norm.add(low.replace('and', '&'))
+
     if category_id:
         cat_query = db.query(models.CategoryStage).filter(
             models.CategoryStage.is_active == True,
             models.CategoryStage.id == category_id,
+        )
+    elif req_cats_norm:
+        cat_query = db.query(models.CategoryStage).filter(
+            models.CategoryStage.is_active == True,
+            func.lower(func.trim(models.CategoryStage.name)).in_(list(req_cats_norm)),
         )
     elif req_cat:
         cat_query = db.query(models.CategoryStage).filter(
@@ -616,8 +1053,7 @@ def generate_center_combined_docx(
             })
             total_entries_count += len(cat_entries)
 
-    # Check for any unhandled entries in these periods (only if no specific category was requested)
-    if not req_cat and not category_id:
+    if not req_cat and not req_cats_norm and not category_id:
         handled_entry_ids = {e.id for c in categories_data for e in c["entries"]}
         all_period_entries = (
             db.query(models.NewsletterEntry)
@@ -666,55 +1102,143 @@ def generate_center_combined_docx(
 
     if start_date and end_date:
         period_label = f"{start_date.strftime('%b %d, %Y')} to {end_date.strftime('%b %d, %Y')}"
+    elif year_ints:
+        yr_str = ", ".join(str(y) for y in sorted(set(year_ints)))
+        if month_ints:
+            mo_str = ", ".join(calendar.month_abbr[m] for m in sorted(set(month_ints)))
+            period_label = f"{mo_str} ({yr_str})"
+        elif month:
+            period_label = f"{calendar.month_name[month]} ({yr_str})"
+        else:
+            period_label = f"Years {yr_str}"
     elif from_year is not None and to_year is not None:
         min_y = min(from_year, to_year)
         max_y = max(from_year, to_year)
         if min_y == max_y:
-            if month:
-                period_label = f"{calendar.month_name[month]} {min_y}"
-            else:
-                period_label = f"Full Year {min_y}"
+            period_label = f"{calendar.month_name[month]} {min_y}" if month else f"Full Year {min_y}"
         else:
-            if month:
-                period_label = f"{calendar.month_name[month]} ({min_y} to {max_y})"
-            else:
-                period_label = f"{min_y} to {max_y}"
+            period_label = f"{calendar.month_name[month]} ({min_y} to {max_y})" if month else f"{min_y} to {max_y}"
     elif from_year is not None:
         period_label = f"From {from_year} Onwards" if not month else f"{calendar.month_name[month]} (From {from_year})"
     elif to_year is not None:
         period_label = f"Up to {to_year}" if not month else f"{calendar.month_name[month]} (Up to {to_year})"
+    elif year and month_ints:
+        mo_str = ", ".join(calendar.month_abbr[m] for m in sorted(set(month_ints)))
+        period_label = f"{mo_str} {year}"
     elif year and month:
         period_label = f"{calendar.month_name[month]} {year}"
     elif year:
         period_label = f"Full Year {year}"
+    elif month_ints:
+        mo_str = ", ".join(calendar.month_abbr[m] for m in sorted(set(month_ints)))
+        period_label = f"{mo_str} (All Years)"
     else:
         period_label = "All Years Consolidated" if not month else f"{calendar.month_name[month]} (All Years)"
 
-    center_display = "All_Centers" if is_all else center.replace(' ', '_')
+    center_display = "" if (is_all and not is_all_groups) else ("All_Centers" if is_all else center.replace(' ', '_'))
     group_display = f"_{group_name.replace(' ', '_')}" if not is_all_groups else ""
-    doc = build_combined_center_docx(
-        center if not is_all else "CMTI",
-        period_label,
-        categories_data,
-        is_all_centers=is_all,
-        group_name=group_name if not is_all_groups else None,
-        category_name=req_cat,
-    )
-
     clean_label = sanitize_header_filename(period_label)
     clean_center = sanitize_header_filename(center_display)
     clean_group = sanitize_header_filename(group_display)
     clean_cat = f"_{sanitize_header_filename(req_cat)}" if req_cat else ""
-    filename = f"The_Science_of_Making_{clean_center}_{clean_group}{clean_cat}_{clean_label}.docx"
-    filename = re.sub(r'_+', '_', filename)
+    base_filename = re.sub(r'_+', '_', f"The_Science_of_Making_{clean_center}_{clean_group}{clean_cat}_{clean_label}")
 
+    return {
+        "center_name": center if not is_all else "CMTI",
+        "period_label": period_label,
+        "categories_data": categories_data,
+        "is_all_centers": is_all,
+        "group_name": group_name if not is_all_groups else None,
+        "category_name": req_cat,
+        "base_filename": base_filename,
+    }
+
+
+@router.get("/center/generate-combined-docx")
+def generate_center_combined_docx(
+    center: Optional[str] = None,
+    group_name: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+    years: Optional[str] = None,
+    months: Optional[str] = None,
+    from_year: Optional[int] = None,
+    to_year: Optional[int] = None,
+    all_years: Optional[bool] = False,
+    half: Optional[int] = None,
+    category: Optional[str] = None,
+    category_in: Optional[List[str]] = Query(default=None),
+    category_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    export = _collect_combined_export_data(
+        center=center, group_name=group_name, start_date=start_date, end_date=end_date,
+        year=year, month=month, years=years, months=months,
+        from_year=from_year, to_year=to_year, all_years=all_years, half=half,
+        category=category, category_in=category_in, category_id=category_id,
+        db=db, current_user=current_user,
+    )
+    doc = build_combined_center_docx(
+        export["center_name"],
+        export["period_label"],
+        export["categories_data"],
+        is_all_centers=export["is_all_centers"],
+        group_name=export["group_name"],
+        category_name=export["category_name"],
+    )
+    filename = f"{export['base_filename']}.docx"
     buffer = io.BytesIO()
     doc.save(buffer)
     buffer.seek(0)
-
     return Response(
         content=buffer.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/center/generate-combined-pdf")
+def generate_center_combined_pdf(
+    center: Optional[str] = None,
+    group_name: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+    years: Optional[str] = None,
+    months: Optional[str] = None,
+    from_year: Optional[int] = None,
+    to_year: Optional[int] = None,
+    all_years: Optional[bool] = False,
+    half: Optional[int] = None,
+    category: Optional[str] = None,
+    category_in: Optional[List[str]] = Query(default=None),
+    category_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    export = _collect_combined_export_data(
+        center=center, group_name=group_name, start_date=start_date, end_date=end_date,
+        year=year, month=month, years=years, months=months,
+        from_year=from_year, to_year=to_year, all_years=all_years, half=half,
+        category=category, category_in=category_in, category_id=category_id,
+        db=db, current_user=current_user,
+    )
+    pdf_bytes = build_combined_newsletter_pdf(
+        export["center_name"],
+        export["period_label"],
+        export["categories_data"],
+        is_all_centers=export["is_all_centers"],
+        group_name=export["group_name"],
+        category_name=export["category_name"],
+    )
+    filename = f"{export['base_filename']}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 

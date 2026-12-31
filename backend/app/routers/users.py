@@ -1,14 +1,17 @@
 import smtplib
 import random
+import re
 import string
 import logging
+import unicodedata
 from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -309,6 +312,79 @@ def list_group_heads(
         .all()
     )
     return ghs
+
+
+def _normalize_category_key(name: str) -> str:
+    s = unicodedata.normalize("NFKC", name or "").lower().replace("&", " and ")
+    s = re.sub(r"[^\w\s]|_", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+# IMPORTANT: Registered BEFORE /{user_id} so FastAPI does not parse "me" as an integer user_id.
+@router.get("/me/analytics-kpis", response_model=schemas.AnalyticsKpiPrefsResponse)
+def get_my_analytics_kpis(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    row = (
+        db.query(models.UserAnalyticsSetting)
+        .filter(
+            models.UserAnalyticsSetting.user_id == current_user.id,
+            models.UserAnalyticsSetting.setting_key == "analytics_kpis",
+        )
+        .first()
+    )
+    if not row or not isinstance(row.value, dict):
+        return schemas.AnalyticsKpiPrefsResponse(mode="default", categories=[])
+    mode = row.value.get("mode", "default")
+    cats = row.value.get("categories", [])
+    if mode != "custom" or not isinstance(cats, list):
+        return schemas.AnalyticsKpiPrefsResponse(mode="default", categories=[])
+    return schemas.AnalyticsKpiPrefsResponse(
+        mode="custom",
+        categories=[str(c) for c in cats if str(c).strip()],
+    )
+
+
+@router.put("/me/analytics-kpis", response_model=schemas.AnalyticsKpiPrefsResponse)
+def save_my_analytics_kpis(
+    payload: schemas.AnalyticsKpiPrefsUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    # Deduplicate while preserving user order, normalized with category_key
+    keys = list(
+        dict.fromkeys(
+            k for k in (_normalize_category_key(c) for c in (payload.categories or [])) if k
+        )
+    )[:100]
+    new_value = {"mode": "custom", "categories": keys}
+
+    stmt = pg_insert(models.UserAnalyticsSetting).values(
+        user_id=current_user.id,
+        setting_key="analytics_kpis",
+        value=new_value,
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["user_id", "setting_key"],
+        set_={"value": stmt.excluded.value, "updated_at": func.now()},
+    )
+    db.execute(stmt)
+    db.commit()
+    return schemas.AnalyticsKpiPrefsResponse(mode="custom", categories=keys)
+
+
+@router.delete("/me/analytics-kpis", response_model=schemas.AnalyticsKpiPrefsResponse)
+def reset_my_analytics_kpis(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    db.query(models.UserAnalyticsSetting).filter(
+        models.UserAnalyticsSetting.user_id == current_user.id,
+        models.UserAnalyticsSetting.setting_key == "analytics_kpis",
+    ).delete(synchronize_session=False)
+    db.commit()
+    return schemas.AnalyticsKpiPrefsResponse(mode="default", categories=[])
 
 
 @router.get("/{user_id}", response_model=schemas.UserRead)

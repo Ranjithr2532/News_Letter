@@ -249,3 +249,13 @@ class NotificationRead(BaseModel):
 
 class NotificationUpdate(BaseModel):
     is_read: bool
+
+
+# ---------- Analytics KPI Preferences ----------
+class AnalyticsKpiPrefsUpdate(BaseModel):
+    categories: List[str] = []
+
+
+class AnalyticsKpiPrefsResponse(BaseModel):
+    mode: str  # "default" or "custom"
+    categories: List[str] = []
