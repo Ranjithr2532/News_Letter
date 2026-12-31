@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/api';
-import Particles from '../components/Particles';
+import FloatingLines from '../components/FloatingLines';
 import { useUser, isDualRoleUser } from '../context/UserContext';
 import {
   IconLock,
@@ -178,19 +178,22 @@ const Login = () => {
         padding: '24px',
         boxSizing: 'border-box',
         overflow: 'hidden',
-        background: 'linear-gradient(165deg, #254470 0%, #1a3a6b 40%, #0f2245 100%)',
+        background: 'linear-gradient(165deg, #0b1220 0%, #111c33 50%, #0f172a 100%)',
       }}
     >
-      <Particles
-        particleColors={['#ffffff']}
-        particleCount={200}
-        particleSpread={10}
-        speed={0.1}
-        particleBaseSize={100}
-        glow={0.5}
-        twinkle={0.3}
-        moveParticlesOnHover
-        hoverEffect="parallax"
+      <FloatingLines
+        linesGradient={['#38bdf8', '#60a5fa', '#e2e8f0']}
+        enabledWaves={['top', 'middle', 'bottom']}
+        lineCount={10}
+        lineDistance={6}
+        lineWidth={1.5}
+        glow={1.1}
+        brightness={1.2}
+        depthOfField={0.3}
+        bendStrength={-0.5}
+        interactive
+        clickSwirl
+        opacity={1}
         style={{ position: 'absolute', inset: 0 }}
       />
 
@@ -225,7 +228,7 @@ const Login = () => {
             maxHeight: 'none',
             borderRadius: '20px',
             padding: '32px 32px 24px',
-            boxShadow: '0 24px 60px rgba(5, 15, 35, 0.45)',
+            boxShadow: '0 24px 60px rgba(0, 0, 0, 0.45)',
           }}
         >
           <div className="login-form-inner">
